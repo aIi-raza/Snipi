@@ -24,6 +24,15 @@ pub enum OverlayResult {
     Cancelled,
 }
 
+/// What the chosen region is for. S and C switch to the last two, and back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Purpose {
+    #[default]
+    Snip,
+    Scroll,
+    Clip,
+}
+
 #[cfg(windows)]
 pub use win::select_region;
 
@@ -122,6 +131,7 @@ mod win {
         scale: f32,
         panel: HBRUSH,
         mode: OverlayMode,
+        purpose: Purpose,
         /// Window rectangles in client coordinates, front-most first.
         windows: Vec<IRect>,
         cursor: (i32, i32),
@@ -179,12 +189,18 @@ mod win {
         }
 
         fn hint_text(&self) -> &'static str {
-            match self.mode {
-                OverlayMode::Rectangle => {
-                    "Drag to snip a region    W  window mode    F  full screen    Esc  cancel"
+            match (self.purpose, self.mode) {
+                (Purpose::Snip, OverlayMode::Rectangle) => {
+                    "Drag to snip    W  window    F  full screen    S  scrolling    C  clip    Esc  cancel"
                 }
-                OverlayMode::Window => {
-                    "Click a window to snip it    R  rectangle mode    F  full screen    Esc  cancel"
+                (Purpose::Snip, OverlayMode::Window) => {
+                    "Click a window to snip it    R  rectangle    F  full screen    S  scrolling    C  clip    Esc  cancel"
+                }
+                (Purpose::Scroll, _) => {
+                    "Scrolling snip: drag around the part that scrolls, or click a window    S  normal snip    Esc  cancel"
+                }
+                (Purpose::Clip, _) => {
+                    "Screen clip: drag around what to record, or click a window    F  full screen    C  normal snip    Esc  cancel"
                 }
             }
         }
@@ -401,7 +417,21 @@ mod win {
             WM_KEYDOWN => {
                 let key = wparam as u16;
                 let full_repaint = with_state(|s| {
+                    let mut switch = |to| {
+                        s.purpose = if s.purpose == to { Purpose::Snip } else { to };
+                        s.mode = OverlayMode::Rectangle;
+                    };
                     match key {
+                        k if k == b'S' as u16 => {
+                            switch(Purpose::Scroll);
+                            return true;
+                        }
+                        k if k == b'C' as u16 => {
+                            switch(Purpose::Clip);
+                            return true;
+                        }
+                        // A whole screen has no single thing to scroll.
+                        k if k == b'F' as u16 && s.purpose == Purpose::Scroll => {}
                         k if k == VK_ESCAPE => s.result = Some(OverlayResult::Cancelled),
                         k if k == VK_RETURN => {
                             if let Some(r) = s.selection() {
@@ -452,7 +482,12 @@ mod win {
 
     /// Show the overlay over `shot` and block (this thread) until the user picks a
     /// region, chooses full screen, or cancels.
-    pub fn select_region(shot: &Screenshot, windows: &[WindowInfo], mode: OverlayMode) -> OverlayResult {
+    pub fn select_region(
+        shot: &Screenshot,
+        windows: &[WindowInfo],
+        mode: OverlayMode,
+        purpose: Purpose,
+    ) -> (OverlayResult, Purpose) {
         unsafe {
             register_class();
             let w = shot.image.width() as i32;
@@ -475,7 +510,7 @@ mod win {
             let dpi = GetDeviceCaps(screen, LOGPIXELSY as _).max(96);
             ReleaseDC(null_mut(), screen);
             let (Some(bright), Some(dim), Some(back)) = (bright, dim, back) else {
-                return OverlayResult::FullScreen; // out of memory for the overlay: fall back
+                return (OverlayResult::FullScreen, purpose); // out of memory for the overlay: fall back
             };
 
             let face = wide("Segoe UI");
@@ -520,6 +555,7 @@ mod win {
                 scale: dpi as f32 / 96.0,
                 panel: CreateSolidBrush(PANEL),
                 mode,
+                purpose,
                 windows: windows.iter().map(|wi| to_client(&wi.rect)).collect(),
                 cursor: (-1, -1),
                 drag_start: None,
@@ -547,7 +583,7 @@ mod win {
             );
             if hwnd.is_null() {
                 STATE.with(|s| *s.borrow_mut() = None);
-                return OverlayResult::FullScreen;
+                return (OverlayResult::FullScreen, purpose);
             }
             SetForegroundWindow(hwnd);
             SetFocus(hwnd);
@@ -566,8 +602,8 @@ mod win {
             DestroyWindow(hwnd);
             let result = STATE
                 .with(|s| s.borrow_mut().take())
-                .and_then(|s| s.result)
-                .unwrap_or(OverlayResult::Cancelled);
+                .and_then(|s| s.result.map(|r| (r, s.purpose)))
+                .unwrap_or((OverlayResult::Cancelled, purpose));
             result
         }
     }

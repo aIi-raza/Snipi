@@ -12,6 +12,7 @@ use crate::app::{with_alpha, Dialog, PendingAction, SnipiApp};
 use crate::canvas::Interaction;
 use crate::icons::{self, Icon};
 use crate::model::{FontChoice, LayerId, LayerKind, RedactMode, StitchDirection};
+use crate::overlay::Purpose;
 use crate::snip::SnipMode;
 use crate::text_render;
 use crate::theme::{self, Palette};
@@ -439,6 +440,13 @@ impl SnipiApp {
         for d in [0u32, 3, 5, 10] {
             let label = if d == 0 { "No delay".to_owned() } else { format!("{d} seconds") };
             ui.radio_value(&mut self.settings.delay_secs, d, label);
+        }
+        ui.separator();
+        if menu_item(ui, true, "Scrolling snip", "") {
+            self.start_special(Purpose::Scroll);
+        }
+        if menu_item(ui, true, "Screen clip", "") {
+            self.start_special(Purpose::Clip);
         }
         ui.separator();
         if menu_item(ui, true, "Recent snips", "Ctrl+R") {

@@ -15,6 +15,7 @@ use std::time::Duration;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
+use crate::overlay::Purpose;
 use crate::settings::{self, Shared};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,8 @@ impl SnipMode {
 pub enum SnipOutcome {
     Captured { image: RgbaImage, copied: bool },
     Cancelled,
+    /// Shown as is.
+    Note(String),
     Failed(String),
 }
 
@@ -50,12 +53,14 @@ pub struct SnipLauncher {
     ctx: egui::Context,
     tx: Sender<SnipOutcome>,
     busy: Arc<AtomicBool>,
+    /// Asks a clip or scrolling snip to finish.
+    stop: Arc<AtomicBool>,
     pub settings: Shared,
 }
 
 impl SnipLauncher {
     pub fn new(hwnd: Option<isize>, ctx: egui::Context, tx: Sender<SnipOutcome>, settings: Shared) -> Self {
-        Self { hwnd, ctx, tx, busy: Arc::new(AtomicBool::new(false)), settings }
+        Self { hwnd, ctx, tx, busy: Arc::default(), stop: Arc::default(), settings }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -69,21 +74,29 @@ impl SnipLauncher {
     /// Start a snip after the chosen delay. Returns false if one is already running.
     pub fn launch(&self) -> bool {
         let delay = settings::lock(&self.settings).delay_secs;
-        self.start(delay)
+        self.start(delay, Purpose::Snip)
     }
 
+    /// For the hotkeys. Also finishes a clip or scrolling snip that is running.
     pub fn launch_now(&self) -> bool {
-        self.start(0)
+        self.start(0, Purpose::Snip)
     }
 
-    fn start(&self, delay_secs: u32) -> bool {
+    /// Start with a scrolling snip or a clip already chosen.
+    pub fn launch_for(&self, purpose: Purpose) -> bool {
+        let delay = settings::lock(&self.settings).delay_secs;
+        self.start(delay, purpose)
+    }
+
+    fn start(&self, delay_secs: u32, purpose: Purpose) -> bool {
         if self.busy.swap(true, Ordering::SeqCst) {
+            self.stop.store(true, Ordering::SeqCst);
             return false;
         }
         let me = self.clone();
         std::thread::Builder::new()
             .name("snipi-snip".into())
-            .spawn(move || run(&me, delay_secs))
+            .spawn(move || run(&me, delay_secs, purpose))
             .is_ok()
     }
 
@@ -115,8 +128,9 @@ pub fn save_with_dialog(img: &RgbaImage, name: &str) -> Option<Result<std::path:
 }
 
 #[cfg(windows)]
-fn run(me: &SnipLauncher, delay_secs: u32) {
-    use crate::float::{self, PopupAction};
+fn run(me: &SnipLauncher, delay_secs: u32, purpose: Purpose) {
+    use crate::float::{self, PopupAction, PopupText};
+    use crate::scroll::Ending;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE,
     };
@@ -151,10 +165,18 @@ fn run(me: &SnipLauncher, delay_secs: u32) {
         }
     };
 
-    let captured = capture(prefs.snip_mode);
+    let captured = capture(me, &prefs, purpose);
     me.busy.store(false, Ordering::SeqCst);
-    let (image, at) = match captured {
-        Ok(Some(c)) => c,
+    let (image, at, ending) = match captured {
+        Ok(Some(Taken::Snip(image, at, ending))) => (image, at, ending),
+        Ok(Some(Taken::Clip(clip))) => {
+            put_back();
+            if let Err(e) = offer_clip(&clip, prefs.theme.is_dark()) {
+                show_editor();
+                me.send(SnipOutcome::Failed(e));
+            }
+            return;
+        }
         Ok(None) => {
             put_back();
             return me.send(SnipOutcome::Cancelled);
@@ -170,12 +192,27 @@ fn run(me: &SnipLauncher, delay_secs: u32) {
         let copy = image.clone();
         std::thread::spawn(move || crate::recent::add(&copy, prefs.recent_limit));
     }
+    let about = match ending {
+        Some(Ending::NothingScrolled) => Some("Nothing scrolled there."),
+        Some(Ending::TooTall) => Some("Stopped at 16,000 pixels."),
+        Some(Ending::LostTrack) => Some("Stopped early: it changed."),
+        Some(Ending::Done) | None => None,
+    };
     if !(out_of_sight && prefs.popup) {
         show_editor();
-        return me.send(SnipOutcome::Captured { image, copied });
+        me.send(SnipOutcome::Captured { image, copied });
+        if let Some(about) = about {
+            me.send(SnipOutcome::Note(about.into()));
+        }
+        return;
     }
     put_back();
-    match float::run_popup(&image, copied, prefs.theme.is_dark()) {
+    let text = PopupText {
+        title: if copied { "Snip copied" } else { "Snip ready" }.into(),
+        note: about.unwrap_or(if copied { "Ready to paste anywhere." } else { "Choose what to do with it." }).into(),
+        actions: PopupAction::SNIP,
+    };
+    match float::run_popup(&image, &text, prefs.theme.is_dark()) {
         PopupAction::Annotate => {
             show_editor();
             me.send(SnipOutcome::Captured { image, copied });
@@ -189,34 +226,79 @@ fn run(me: &SnipLauncher, delay_secs: u32) {
             }
         }
         PopupAction::Pin => float::pin(image, Some(at)),
-        PopupAction::Dismiss => {}
+        _ => {}
     }
 }
 
-type Snip = (RgbaImage, (i32, i32));
-
-/// Freeze the screen and let the user choose. `None` if cancelled. The second value is
-/// where on the screen the snip came from.
+/// Put a finished clip on the clipboard, as a file, and say so.
 #[cfg(windows)]
-fn capture(mode: SnipMode) -> Result<Option<Snip>, String> {
-    use crate::capture::{capture_virtual_screen, visible_windows};
+fn offer_clip(clip: &crate::record::Clip, dark: bool) -> Result<(), String> {
+    use crate::float::{run_popup, PopupAction, PopupText};
+    use std::os::windows::process::CommandExt;
+
+    let copied = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[&clip.path])).is_ok();
+    let text = PopupText {
+        title: if copied { "Clip copied" } else { "Clip saved" }.into(),
+        note: clip.summary(),
+        actions: PopupAction::CLIP,
+    };
+    let path = clip.path.display();
+    let explorer = |args: String| {
+        let run = std::process::Command::new("explorer").raw_arg(args).spawn();
+        run.map(|_| ()).map_err(|e| format!("Could not open {path}: {e}"))
+    };
+    match run_popup(&clip.first, &text, dark) {
+        PopupAction::Play => explorer(format!("\"{path}\"")),
+        PopupAction::Folder => explorer(format!("/select,\"{path}\"")),
+        PopupAction::Delete => std::fs::remove_file(&clip.path).map_err(|e| format!("Could not delete the clip: {e}")),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+enum Taken {
+    /// The picture, where on the screen it came from, and how scrolling ended if it did.
+    Snip(RgbaImage, (i32, i32), Option<crate::scroll::Ending>),
+    Clip(crate::record::Clip),
+}
+
+/// Freeze the screen, let the user choose, and capture that. `None` if cancelled.
+#[cfg(windows)]
+fn capture(me: &SnipLauncher, prefs: &settings::Settings, purpose: Purpose) -> Result<Option<Taken>, String> {
+    use crate::capture::{capture_virtual_screen, monitor_under_cursor, visible_windows};
     use crate::overlay::{select_region, OverlayMode, OverlayResult};
 
     let shot = capture_virtual_screen()?;
-    let result = match mode {
-        SnipMode::FullScreen => OverlayResult::FullScreen,
-        SnipMode::Rectangle => select_region(&shot, &visible_windows(), OverlayMode::Rectangle),
-        SnipMode::Window => select_region(&shot, &visible_windows(), OverlayMode::Window),
+    let (result, purpose) = match prefs.snip_mode {
+        SnipMode::FullScreen if purpose == Purpose::Snip => (OverlayResult::FullScreen, purpose),
+        SnipMode::Window if purpose == Purpose::Snip => {
+            select_region(&shot, &visible_windows(), OverlayMode::Window, purpose)
+        }
+        _ => select_region(&shot, &visible_windows(), OverlayMode::Rectangle, purpose),
     };
-    Ok(match result {
-        OverlayResult::Cancelled => None,
-        OverlayResult::FullScreen => Some((shot.image, shot.origin)),
-        OverlayResult::Region(r) => shot.crop(r).map(|img| (img, (r.left, r.top))),
+    let area = match result {
+        OverlayResult::Cancelled => return Ok(None),
+        OverlayResult::Region(r) => r.intersect(&shot.bounds()),
+        OverlayResult::FullScreen if purpose == Purpose::Snip => shot.bounds(),
+        OverlayResult::FullScreen => monitor_under_cursor(),
+    };
+    me.stop.store(false, Ordering::SeqCst);
+    let stop = || me.stop.load(Ordering::SeqCst);
+    let dark = prefs.theme.is_dark();
+    // Let the overlay disappear before looking at the live screen again.
+    if purpose != Purpose::Snip {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Ok(match purpose {
+        Purpose::Snip => shot.crop(area).map(|img| Taken::Snip(img, (area.left, area.top), None)),
+        Purpose::Scroll => crate::scroll::capture(area, dark, stop)?
+            .map(|(img, ending)| Taken::Snip(img, (area.left, area.top), Some(ending))),
+        Purpose::Clip => crate::record::record(area, monitor_under_cursor(), dark, stop)?.map(Taken::Clip),
     })
 }
 
 #[cfg(not(windows))]
-fn run(me: &SnipLauncher, _delay_secs: u32) {
+fn run(me: &SnipLauncher, _delay_secs: u32, _: Purpose) {
     me.busy.store(false, Ordering::SeqCst);
     me.send(SnipOutcome::Failed("Screen capture is only implemented for Windows.".into()));
 }

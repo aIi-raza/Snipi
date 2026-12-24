@@ -20,6 +20,8 @@ pub mod ocr;
 pub mod overlay;
 pub mod project;
 pub mod recent;
+pub mod record;
+pub mod scroll;
 pub mod settings;
 pub mod snip;
 pub mod text_render;

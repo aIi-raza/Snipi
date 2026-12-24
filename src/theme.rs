@@ -13,6 +13,8 @@ const LATTEO: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xE6);
 /// Selection outlines sit on arbitrary pictures, so they pair a dark and a light line.
 pub const OUTLINE_DARK: Color32 = CROW_FEATHER;
 pub const OUTLINE_LIGHT: Color32 = LATTEO;
+/// The recording light.
+pub const RECORDING: Color32 = Color32::from_rgb(0xD9, 0x2D, 0x3A);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeChoice {

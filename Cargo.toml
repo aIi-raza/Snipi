@@ -1,6 +1,6 @@
 [package]
 name = "snipi"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Snipi - a screenshot, annotation and snip-stitching tool for Windows"
@@ -40,14 +40,16 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_Shell",
     "Win32_UI_HiDpi",
     "Win32_System_SystemInformation",
+    "Win32_System_Com",
 ] }
-# Windows' built-in text recognition (WinRT).
+# Windows' built-in text recognition (WinRT) and video encoder.
 windows = { version = "0.62", features = [
     "Media_Ocr",
     "Graphics_Imaging",
     "Storage_Streams",
     "Globalization",
     "Foundation_Collections",
+    "Win32_Media_MediaFoundation",
 ] }
 
 [profile.release]

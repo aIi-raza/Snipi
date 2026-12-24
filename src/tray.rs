@@ -76,10 +76,14 @@ mod win {
     const ICON_ID: u32 = 1;
     const COPYDATA_FILES: usize = 0x534E_4950; // "SNIP"
 
+    use crate::overlay::Purpose;
+
     const CMD_OPEN: usize = 1;
     const CMD_SNIP: usize = 2;
     const CMD_AUTOSTART: usize = 3;
     const CMD_EXIT: usize = 4;
+    const CMD_SCROLL: usize = 5;
+    const CMD_CLIP: usize = 6;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -191,6 +195,8 @@ mod win {
         let exit = label("Exit");
         AppendMenuW(menu, MF_STRING, CMD_OPEN, open.as_ptr());
         AppendMenuW(menu, MF_STRING, CMD_SNIP, snip.as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_SCROLL, label("Scrolling snip").as_ptr());
+        AppendMenuW(menu, MF_STRING, CMD_CLIP, label("Screen clip").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         let checked = if crate::autostart::is_enabled() { MF_CHECKED } else { 0 };
         AppendMenuW(menu, MF_STRING | checked, CMD_AUTOSTART, auto.as_ptr());
@@ -213,6 +219,12 @@ mod win {
                 CMD_OPEN => show_main(c),
                 CMD_SNIP => {
                     c.launcher.launch();
+                }
+                CMD_SCROLL => {
+                    c.launcher.launch_for(Purpose::Scroll);
+                }
+                CMD_CLIP => {
+                    c.launcher.launch_for(Purpose::Clip);
                 }
                 CMD_AUTOSTART => {
                     let _ = crate::autostart::set_enabled(!crate::autostart::is_enabled());

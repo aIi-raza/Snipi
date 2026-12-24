@@ -208,6 +208,13 @@ impl SnipiApp {
         }
     }
 
+    /// A scrolling snip or a clip.
+    pub(crate) fn start_special(&mut self, purpose: crate::overlay::Purpose) {
+        self.finish_text_edit();
+        *settings::lock(&self.snip.settings) = self.settings.clone();
+        self.snip.launch_for(purpose);
+    }
+
     fn poll_snips(&mut self, ctx: &egui::Context) {
         while let Ok(outcome) = self.snip_rx.try_recv() {
             match outcome {
@@ -217,6 +224,7 @@ impl SnipiApp {
                     let msg = if copied { "Snip copied, ready to paste. Changes you make here need copying again." } else { "Snip added." };
                     self.set_status(ctx, msg);
                 }
+                SnipOutcome::Note(note) => self.set_status(ctx, note),
                 SnipOutcome::Cancelled => self.set_status(ctx, "Snip cancelled."),
                 SnipOutcome::Failed(e) => self.set_status(ctx, format!("Snip failed: {e}")),
             }
@@ -230,7 +238,9 @@ impl SnipiApp {
         let pos = at.unwrap_or_else(|| self.doc.next_snip_position());
         let id = self.doc.add(LayerKind::Image(ImageLayer::new(Arc::new(img), pos)));
         self.selection = vec![id];
-        if let Some(b) = self.doc.get(id).map(|l| l.bounds()) {
+        if let Some(mut b) = self.doc.get(id).map(|l| l.bounds()) {
+            // All of a long scrolling snip would be too small to read: start at its top.
+            b.max.y = b.max.y.min(b.min.y + b.width() * 1.5);
             self.pending_reveal = Some(b);
         }
         // Ready to move it, and the options bar shows what else it can do.

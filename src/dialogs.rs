@@ -355,6 +355,8 @@ impl SnipiApp {
                 let mut rows: Vec<(String, String)> = vec![
                     (hot, "Take a snip from anywhere".into()),
                     ("Ctrl+N".into(), "Take a snip".into()),
+                    ("S while snipping".into(), "Scrolling snip: scrolls for you and joins it into one picture".into()),
+                    ("C while snipping".into(), "Screen clip: a short silent video, copied when you stop. The snip shortcut also stops it".into()),
                     ("Ctrl+C, Ctrl+E".into(), "Copy or export the selection, or everything".into()),
                     ("Ctrl+T".into(), "Copy the text in the image".into()),
                     ("Ctrl+R".into(), "Recent snips".into()),

@@ -19,7 +19,36 @@ pub enum PopupAction {
     Annotate,
     Save,
     Pin,
+    Play,
+    Folder,
+    Delete,
     Dismiss,
+}
+
+impl PopupAction {
+    pub const SNIP: [PopupAction; 3] = [PopupAction::Annotate, PopupAction::Save, PopupAction::Pin];
+    pub const CLIP: [PopupAction; 3] = [PopupAction::Play, PopupAction::Folder, PopupAction::Delete];
+
+    fn look(self) -> (&'static str, Icon) {
+        match self {
+            PopupAction::Annotate => ("Annotate", Icon::Pen),
+            PopupAction::Save => ("Save", Icon::Save),
+            PopupAction::Pin => ("Pin", Icon::Pin),
+            PopupAction::Play => ("Play", Icon::Play),
+            PopupAction::Folder => ("Folder", Icon::Folder),
+            PopupAction::Delete => ("Delete", Icon::Trash),
+            PopupAction::Dismiss => ("Close", Icon::Close),
+        }
+    }
+}
+
+/// What the popup says and offers.
+#[derive(Clone)]
+pub struct PopupText {
+    pub title: String,
+    pub note: String,
+    /// The first one stands out.
+    pub actions: [PopupAction; 3],
 }
 
 /// Transparent space around the popup for its shadow.
@@ -104,20 +133,34 @@ impl Canvas {
     }
 }
 
+/// Width of bold text.
+fn text_width(text: &str, size: f32) -> f32 {
+    let t = TextLayer {
+        pos: Pos2::ZERO,
+        text: text.into(),
+        size,
+        color: Color32::WHITE,
+        background: Color32::TRANSPARENT,
+        bold: true,
+        font: FontChoice::SegoeUi,
+    };
+    text_render::measure(&t).x - 2.0 * t.padding()
+}
+
 /// Clickable areas, in unscaled popup coordinates.
-fn popup_buttons() -> [(PopupAction, Rect); 4] {
+fn popup_buttons([first, second, third]: [PopupAction; 3]) -> [(PopupAction, Rect); 4] {
     let o = pos2(MARGIN, MARGIN);
     let w = (POPUP.x - 36.0 - 16.0) / 3.0;
     let b = |i: f32| Rect::from_min_size(o + vec2(18.0 + i * (w + 8.0), 108.0), vec2(w, 44.0));
     [
-        (PopupAction::Annotate, b(0.0)),
-        (PopupAction::Save, b(1.0)),
-        (PopupAction::Pin, b(2.0)),
+        (first, b(0.0)),
+        (second, b(1.0)),
+        (third, b(2.0)),
         (PopupAction::Dismiss, Rect::from_min_size(o + vec2(POPUP.x - 44.0, 10.0), vec2(34.0, 34.0))),
     ]
 }
 
-fn draw_popup(snip: &RgbaImage, copied: bool, p: &Palette, hover: Option<PopupAction>, scale: f32) -> Option<Pixmap> {
+fn draw_popup(snip: &RgbaImage, text: &PopupText, p: &Palette, hover: Option<PopupAction>, scale: f32) -> Option<Pixmap> {
     let size = (POPUP + egui::Vec2::splat(MARGIN * 2.0)) * scale;
     let mut c = Canvas { map: Pixmap::new(size.x.ceil() as u32, size.y.ceil() as u32)?, scale };
     let card = Rect::from_min_size(pos2(MARGIN, MARGIN), POPUP);
@@ -153,42 +196,110 @@ fn draw_popup(snip: &RgbaImage, copied: bool, p: &Palette, hover: Option<PopupAc
     }
 
     let x = frame.max.x + 14.0;
-    c.text(pos2(x, card.min.y + 42.0), if copied { "Snip copied" } else { "Snip ready" }, 17.0, true, p.ink);
-    let note = if copied { "Ready to paste anywhere." } else { "Choose what to do with it." };
-    c.text(pos2(x, card.min.y + 66.0), note, 14.0, false, p.muted);
+    c.text(pos2(x, card.min.y + 42.0), &text.title, 17.0, true, p.ink);
+    c.text(pos2(x, card.min.y + 66.0), &text.note, 14.0, false, p.muted);
 
-    for (action, r) in popup_buttons() {
+    for (action, r) in popup_buttons(text.actions) {
         let hot = hover == Some(action);
-        let (label, icon) = match action {
-            PopupAction::Annotate => ("Annotate", Icon::Pen),
-            PopupAction::Save => ("Save", Icon::Save),
-            PopupAction::Pin => ("Pin", Icon::Pin),
-            PopupAction::Dismiss => {
-                if hot {
-                    c.fill(r, 17.0, p.soft);
-                }
-                c.icon(r.center(), 18.0, Icon::Close, p.muted);
-                continue;
+        let (label, icon) = action.look();
+        if action == PopupAction::Dismiss {
+            if hot {
+                c.fill(r, 17.0, p.soft);
             }
-        };
-        let (fill, ink) = if action == PopupAction::Annotate { (p.primary, p.on_primary) } else { (p.soft, p.ink) };
+            c.icon(r.center(), 18.0, icon, p.muted);
+            continue;
+        }
+        let (fill, ink) = if action == text.actions[0] { (p.primary, p.on_primary) } else { (p.soft, p.ink) };
         c.fill(r, 22.0, if hot { theme::mix(fill, ink, 0.16) } else { fill });
-        let measured = TextLayer {
-            pos: Pos2::ZERO,
-            text: label.into(),
-            size: 14.0,
-            color: ink,
-            background: Color32::TRANSPARENT,
-            bold: true,
-            font: FontChoice::SegoeUi,
-        };
-        let text_w = text_render::measure(&measured).x - 2.0 * measured.padding();
+        let text_w = text_width(label, 14.0);
         let left = r.center().x - (18.0 + 8.0 + text_w) * 0.5;
         c.icon(pos2(left + 9.0, r.center().y), 18.0, icon, ink);
         c.text(pos2(left + 26.0, r.center().y), label, 14.0, true, ink);
     }
     Some(c.map)
 }
+
+/// Buttons on the bar shown while something is being captured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudAction {
+    Stop,
+    Discard,
+}
+
+const BAR_HEIGHT: f32 = 56.0;
+
+/// The bar's picture and where its buttons are, in unscaled coordinates.
+fn draw_bar(
+    text: &str,
+    live: bool,
+    buttons: &[(HudAction, &'static str)],
+    hover: Option<HudAction>,
+    p: &Palette,
+    scale: f32,
+) -> Option<(Pixmap, Vec<(HudAction, Rect)>)> {
+    let pad = 10.0;
+    let mut x = pad + 20.0 + if live { 22.0 } else { 0.0 };
+    let text_x = x;
+    // Digits differ in width; round up so that the bar does not twitch.
+    x += (text_width(text, 15.0) / 8.0).ceil() * 8.0 + 16.0;
+    let mut spots = Vec::new();
+    for (action, label) in buttons {
+        let w = text_width(label, 14.0) + 32.0;
+        spots.push((*action, Rect::from_min_size(pos2(x, pad + 9.0), vec2(w, BAR_HEIGHT - 18.0))));
+        x += w + 8.0;
+    }
+    let size = vec2(x + if buttons.is_empty() { 4.0 } else { 1.0 } + pad, BAR_HEIGHT + 2.0 * pad) * scale;
+    let mut c = Canvas { map: Pixmap::new(size.x.ceil() as u32, size.y.ceil() as u32)?, scale };
+    let card = Rect::from_min_max(pos2(pad, pad), pos2(size.x / scale - pad, pad + BAR_HEIGHT));
+    for i in 0..5 {
+        c.fill(card.expand(i as f32 * 1.8), 28.0 + i as f32 * 1.8, Color32::from_black_alpha(12));
+    }
+    c.fill(card, 28.0, p.panel);
+    let mid = card.center().y;
+    if live {
+        // Red means recording everywhere, so it is not one of the palette's greys.
+        c.fill(Rect::from_center_size(pos2(pad + 26.0, mid), vec2(12.0, 12.0)), 6.0, theme::RECORDING);
+    }
+    c.text(pos2(text_x, mid), text, 15.0, true, p.ink);
+    for ((action, r), (_, label)) in spots.iter().zip(buttons) {
+        let (fill, ink) = if *action == HudAction::Stop { (p.primary, p.on_primary) } else { (p.soft, p.ink) };
+        c.fill(*r, r.height() / 2.0, if hover == Some(*action) { theme::mix(fill, ink, 0.16) } else { fill });
+        c.text(pos2(r.min.x + 16.0, mid), label, 14.0, true, ink);
+    }
+    Some((c.map, spots))
+}
+
+/// An outline just outside a `w` x `h` area, with a number in the middle if given.
+fn draw_frame(w: u32, h: u32, number: Option<u32>, p: &Palette, scale: f32) -> Option<Pixmap> {
+    let e = FRAME as u32;
+    let mut map = Pixmap::new(w + 2 * e, h + 2 * e)?;
+    let edge = |map: &mut Pixmap, inset: f32, thick: f32, c: Color32| {
+        let (w, h) = (map.width() as f32 - 2.0 * inset, map.height() as f32 - 2.0 * inset);
+        for (x, y, w, h) in [
+            (0.0, 0.0, w, thick),
+            (0.0, h - thick, w, thick),
+            (0.0, 0.0, thick, h),
+            (w - thick, 0.0, thick, h),
+        ] {
+            if let Some(r) = tiny_skia::Rect::from_xywh(inset + x, inset + y, w, h) {
+                map.fill_rect(r, &paint(c), Transform::identity(), None);
+            }
+        }
+    };
+    edge(&mut map, 0.0, 1.0, theme::OUTLINE_DARK);
+    edge(&mut map, 1.0, FRAME as f32 - 1.0, theme::OUTLINE_LIGHT);
+    if let Some(n) = number {
+        let center = pos2(map.width() as f32, map.height() as f32) * 0.5 / scale;
+        let mut c = Canvas { map, scale };
+        c.fill(Rect::from_center_size(center, vec2(96.0, 96.0)), 48.0, p.panel);
+        let label = n.to_string();
+        c.text(center - vec2(text_width(&label, 44.0) * 0.5, 0.0), &label, 44.0, true, p.ink);
+        map = c.map;
+    }
+    Some(map)
+}
+
+const FRAME: i32 = 3;
 
 /// Close the popup if it is showing (so it is never part of the next snip).
 pub fn close_popup() {
@@ -197,10 +308,10 @@ pub fn close_popup() {
 }
 
 #[cfg(windows)]
-pub use win::{pin, run_popup};
+pub use win::{pin, run_popup, Hud};
 
 #[cfg(not(windows))]
-pub fn run_popup(_: &RgbaImage, _: bool, _: bool) -> PopupAction {
+pub fn run_popup(_: &RgbaImage, _: &PopupText, _: bool) -> PopupAction {
     PopupAction::Dismiss
 }
 #[cfg(not(windows))]
@@ -216,6 +327,8 @@ mod win {
     use std::sync::Once;
     use std::time::{Duration, Instant};
 
+    use crate::capture::IRect;
+
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromPoint,
@@ -226,6 +339,7 @@ mod win {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus, VK_ESCAPE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PeekMessageW, SetWindowDisplayAffinity, PM_REMOVE, WDA_EXCLUDEFROMCAPTURE, WS_EX_TRANSPARENT,
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
         GetCursorPos, GetMessageW, GetWindowRect, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
         SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu, TranslateMessage,
@@ -241,7 +355,7 @@ mod win {
 
     struct Popup {
         snip: RgbaImage,
-        copied: bool,
+        text: PopupText,
         dark: bool,
         scale: f32,
         hover: Option<PopupAction>,
@@ -387,7 +501,7 @@ mod win {
         POPUP_STATE.with(|s| {
             let s = s.borrow();
             let s = s.as_ref()?;
-            draw_popup(&s.snip, s.copied, theme::palette(s.dark), s.hover, s.scale)
+            draw_popup(&s.snip, &s.text, theme::palette(s.dark), s.hover, s.scale)
         })
     }
 
@@ -395,7 +509,7 @@ mod win {
         let hit = |s: &Popup| {
             let (x, y) = point(lparam);
             let p = pos2(x / s.scale, y / s.scale);
-            popup_buttons().into_iter().find(|(_, r)| r.contains(p)).map(|(a, _)| a)
+            popup_buttons(s.text.actions).into_iter().find(|(_, r)| r.contains(p)).map(|(a, _)| a)
         };
         match msg {
             WM_MOUSEMOVE => {
@@ -459,12 +573,12 @@ mod win {
 
     /// Show the popup in the corner of the screen and block this thread until the user
     /// picks something, closes it, or ignores it for a few seconds.
-    pub fn run_popup(snip: &RgbaImage, copied: bool, dark: bool) -> PopupAction {
+    pub fn run_popup(snip: &RgbaImage, text: &PopupText, dark: bool) -> PopupAction {
         const CLASS: &str = "SnipiPopupWindow";
         static ONCE: Once = Once::new();
         unsafe {
             ONCE.call_once(|| register(CLASS, popup_proc));
-            let hwnd = create(CLASS, "Snip copied", WS_EX_NOACTIVATE);
+            let hwnd = create(CLASS, &text.title, WS_EX_NOACTIVATE);
             if hwnd.is_null() {
                 return PopupAction::Dismiss;
             }
@@ -477,7 +591,7 @@ mod win {
             POPUP_STATE.with(|s| {
                 *s.borrow_mut() = Some(Popup {
                     snip: snip.clone(),
-                    copied,
+                    text: text.clone(),
                     dark,
                     scale,
                     hover: None,
@@ -495,6 +609,167 @@ mod win {
             message_loop();
             let _ = POPUP_WINDOW.compare_exchange(hwnd as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
             POPUP_STATE.with(|s| s.borrow_mut().take()).and_then(|s| s.result).unwrap_or(PopupAction::Dismiss)
+        }
+    }
+
+    // ------------------------------------------------------------ capture bar
+
+    struct Bar {
+        text: String,
+        live: bool,
+        buttons: Vec<(HudAction, &'static str)>,
+        spots: Vec<(HudAction, Rect)>,
+        hover: Option<HudAction>,
+        chosen: Option<HudAction>,
+        dark: bool,
+        scale: f32,
+    }
+
+    thread_local! {
+        static BAR_STATE: RefCell<Option<Bar>> = const { RefCell::new(None) };
+    }
+
+    fn redraw_bar() -> Option<Pixmap> {
+        BAR_STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let s = s.as_mut()?;
+            let (map, spots) = draw_bar(&s.text, s.live, &s.buttons, s.hover, theme::palette(s.dark), s.scale)?;
+            s.spots = spots;
+            Some(map)
+        })
+    }
+
+    unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_MOUSEMOVE | WM_LBUTTONUP => {
+                let changed = BAR_STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let Some(s) = s.as_mut() else { return false };
+                    let (x, y) = point(lparam);
+                    let p = pos2(x / s.scale, y / s.scale);
+                    let hit = s.spots.iter().find(|(_, r)| r.contains(p)).map(|(a, _)| *a);
+                    if msg == WM_LBUTTONUP {
+                        s.chosen = hit.or(s.chosen);
+                    }
+                    std::mem::replace(&mut s.hover, hit) != hit
+                });
+                if changed {
+                    if let Some(map) = redraw_bar() {
+                        present(hwnd, &map, position(hwnd));
+                    }
+                }
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    /// An outline around the area being captured and a bar with what is happening. Neither
+    /// shows up in the capture. Lives on the capturing thread, which must call `pump`.
+    pub struct Hud {
+        area: IRect,
+        dark: bool,
+        frame: HWND,
+        bar: HWND,
+    }
+
+    impl Hud {
+        pub fn new(area: IRect, dark: bool) -> Hud {
+            const BAR: &str = "SnipiBarWindow";
+            const EDGE: &str = "SnipiFrameWindow";
+            static ONCE: Once = Once::new();
+            unsafe {
+                ONCE.call_once(|| {
+                    register(BAR, bar_proc);
+                    register(EDGE, DefWindowProcW);
+                });
+                let hud = Hud {
+                    area,
+                    dark,
+                    frame: create(EDGE, "Snipi capture area", WS_EX_NOACTIVATE | WS_EX_TRANSPARENT),
+                    bar: create(BAR, "Snipi capture", WS_EX_NOACTIVATE),
+                };
+                for w in [hud.frame, hud.bar] {
+                    // Needs Windows 10 2004. Before that, the bar shows in captures of a full screen.
+                    SetWindowDisplayAffinity(w, WDA_EXCLUDEFROMCAPTURE);
+                }
+                if let Some(dot) = Pixmap::new(1, 1) {
+                    present(hud.bar, &dot, (area.left, area.top));
+                }
+                let scale = GetDpiForWindow(hud.bar).max(96) as f32 / 96.0;
+                BAR_STATE.with(|s| {
+                    *s.borrow_mut() = Some(Bar {
+                        text: String::new(),
+                        live: false,
+                        buttons: Vec::new(),
+                        spots: Vec::new(),
+                        hover: None,
+                        chosen: None,
+                        dark,
+                        scale,
+                    })
+                });
+                hud.countdown(None);
+                ShowWindow(hud.frame, SW_SHOWNOACTIVATE);
+                hud
+            }
+        }
+
+        pub fn countdown(&self, number: Option<u32>) {
+            let scale = BAR_STATE.with(|s| s.borrow().as_ref().map_or(1.0, |s| s.scale));
+            let (w, h) = (self.area.width() as u32, self.area.height() as u32);
+            if let Some(map) = draw_frame(w, h, number, theme::palette(self.dark), scale) {
+                unsafe { present(self.frame, &map, (self.area.left - FRAME, self.area.top - FRAME)) };
+            }
+        }
+
+        pub fn show(&mut self, text: &str, live: bool, buttons: &[(HudAction, &'static str)]) {
+            BAR_STATE.with(|s| {
+                if let Some(s) = s.borrow_mut().as_mut() {
+                    s.text = text.to_owned();
+                    s.live = live;
+                    s.buttons = buttons.to_vec();
+                }
+            });
+            let Some(map) = redraw_bar() else { return };
+            let (w, h) = (map.width() as i32, map.height() as i32);
+            let a = self.area;
+            unsafe {
+                let screen = work_area(Some(((a.left + a.right) / 2, (a.top + a.bottom) / 2)));
+                // Below the area, else above it, else inside its lower edge.
+                let y = if a.bottom + h <= screen.bottom {
+                    a.bottom
+                } else if a.top - h >= screen.top {
+                    a.top - h
+                } else {
+                    a.bottom.min(screen.bottom) - h
+                };
+                let x = ((a.left + a.right - w) / 2).min(screen.right - w).max(screen.left);
+                present(self.bar, &map, (x, y));
+                ShowWindow(self.bar, SW_SHOWNOACTIVATE);
+            }
+        }
+
+        /// Keep the bar alive, and find out whether one of its buttons was clicked.
+        pub fn pump(&mut self) -> Option<HudAction> {
+            unsafe {
+                let mut msg: MSG = zeroed();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            BAR_STATE.with(|s| s.borrow_mut().as_mut().and_then(|s| s.chosen.take()))
+        }
+    }
+
+    impl Drop for Hud {
+        fn drop(&mut self) {
+            unsafe {
+                DestroyWindow(self.frame);
+                DestroyWindow(self.bar);
+            }
+            BAR_STATE.with(|s| s.borrow_mut().take());
         }
     }
 
@@ -642,9 +917,14 @@ mod tests {
     #[test]
     fn popup_draws_at_any_scale() {
         let snip = RgbaImage::from_fn(300, 90, |x, _| image::Rgba([x as u8, 90, 160, 255]));
+        let text = PopupText {
+            title: "Snip copied".into(),
+            note: "Ready to paste anywhere.".into(),
+            actions: PopupAction::SNIP,
+        };
         for (scale, dark) in [(1.0, true), (1.5, false), (2.0, true)] {
             let p = theme::palette(dark);
-            let map = draw_popup(&snip, true, p, Some(PopupAction::Save), scale).unwrap();
+            let map = draw_popup(&snip, &text, p, Some(PopupAction::Save), scale).unwrap();
             if let Some(dir) = std::env::var_os("SNIPI_TEST_IMAGES") {
                 let out = std::path::Path::new(&dir).join(format!("popup-{scale}-{dark}.png"));
                 crate::export::pixmap_to_rgba(&map).save(out).unwrap();
@@ -657,6 +937,27 @@ mod tests {
             // The picture shows its own top-left pixel, not a shifted one.
             let c = at(MARGIN + 20.0, MARGIN + 50.0);
             assert!(c.red() < 12 && c.green() == 90, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn bar_and_frame_draw() {
+        let buttons = [(HudAction::Stop, "Stop"), (HudAction::Discard, "Discard")];
+        for (scale, dark) in [(1.0, true), (1.5, false)] {
+            let p = theme::palette(dark);
+            let (bar, spots) = draw_bar("0:07", true, &buttons, None, p, scale).unwrap();
+            assert!(spots[1].1.max.x * scale < bar.width() as f32 && spots[0].1.max.x < spots[1].1.min.x);
+            // Clear inside, so that clicks and captures go through it.
+            let frame = draw_frame(300, 200, None, p, scale).unwrap();
+            assert_eq!((frame.width(), frame.height()), (306, 206));
+            assert_eq!(frame.pixel(3, 3).unwrap().alpha(), 0);
+            assert_eq!(frame.pixel(2, 2).unwrap().alpha(), 255);
+            let count = draw_frame(300, 200, Some(3), p, scale).unwrap();
+            if let Some(dir) = std::env::var_os("SNIPI_TEST_IMAGES") {
+                let dir = std::path::Path::new(&dir);
+                crate::export::pixmap_to_rgba(&bar).save(dir.join(format!("bar-{dark}.png"))).unwrap();
+                crate::export::pixmap_to_rgba(&count).save(dir.join(format!("frame-{dark}.png"))).unwrap();
+            }
         }
     }
 }

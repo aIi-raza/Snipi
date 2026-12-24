@@ -77,80 +77,166 @@ pub struct WindowInfo {
 }
 
 #[cfg(windows)]
-pub use win::{capture_virtual_screen, visible_windows};
+pub use win::{capture_virtual_screen, monitor_under_cursor, visible_windows, Grabber};
 
 #[cfg(windows)]
 mod win {
     use super::*;
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, GetMonitorInfoW,
+        MonitorFromPoint, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        SRCCOPY,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetSystemMetrics, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW,
+        DrawIconEx, EnumWindows, GetCursorInfo, GetCursorPos, GetIconInfo, GetSystemMetrics, GetWindowLongW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, GWL_EXSTYLE,
+        ICONINFO, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW,
     };
+
+    /// Copies one part of the screen again and again into the same bitmap.
+    pub struct Grabber {
+        screen: HDC,
+        mem: HDC,
+        dib: HBITMAP,
+        old: HGDIOBJ,
+        bits: *mut u8,
+        area: IRect,
+        w: i32,
+        h: i32,
+    }
+
+    impl Grabber {
+        pub fn new(area: IRect) -> Result<Self, String> {
+            Self::scaled(area, area.width(), area.height())
+        }
+
+        /// Shrinks what it copies to `w` x `h`.
+        pub fn scaled(area: IRect, w: i32, h: i32) -> Result<Self, String> {
+            if area.is_empty() || w <= 0 || h <= 0 {
+                return Err("There is nothing to capture there.".into());
+            }
+            unsafe {
+                let screen = GetDC(null_mut());
+                if screen.is_null() {
+                    return Err("Could not access the screen.".into());
+                }
+                let mut info: BITMAPINFO = zeroed();
+                info.bmiHeader = BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down rows
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..zeroed()
+                };
+                let mut bits: *mut core::ffi::c_void = null_mut();
+                let dib = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if dib.is_null() || bits.is_null() {
+                    ReleaseDC(null_mut(), screen);
+                    return Err("Could not allocate the capture bitmap.".into());
+                }
+                let mem = CreateCompatibleDC(screen);
+                let old = SelectObject(mem, dib);
+                SetStretchBltMode(mem, HALFTONE as _);
+                Ok(Self { screen, mem, dib, old, bits: bits as *mut u8, area, w, h })
+            }
+        }
+
+        /// The pixels right now, as rows of BGRX.
+        pub fn grab(&mut self, with_cursor: bool) -> Result<&[u8], String> {
+            let (a, w, h) = (self.area, self.w, self.h);
+            unsafe {
+                let ok = if (w, h) == (a.width(), a.height()) {
+                    BitBlt(self.mem, 0, 0, w, h, self.screen, a.left, a.top, SRCCOPY | CAPTUREBLT)
+                } else {
+                    let (sw, sh) = (a.width(), a.height());
+                    StretchBlt(self.mem, 0, 0, w, h, self.screen, a.left, a.top, sw, sh, SRCCOPY | CAPTUREBLT)
+                };
+                if ok == 0 {
+                    return Err("The screen could not be captured.".into());
+                }
+                if with_cursor {
+                    self.draw_cursor();
+                }
+                GdiFlush();
+                Ok(std::slice::from_raw_parts(self.bits, w as usize * h as usize * 4))
+            }
+        }
+
+        pub fn grab_image(&mut self) -> Result<RgbaImage, String> {
+            let (w, h) = (self.w as u32, self.h as u32);
+            let bgrx = self.grab(false)?;
+            let mut rgba = Vec::with_capacity(bgrx.len());
+            for px in bgrx.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+            RgbaImage::from_raw(w, h, rgba).ok_or_else(|| "Capture buffer size mismatch.".into())
+        }
+
+        /// The mouse pointer is not part of what the screen hands out.
+        unsafe fn draw_cursor(&self) {
+            let mut ci: CURSORINFO = zeroed();
+            ci.cbSize = size_of::<CURSORINFO>() as u32;
+            if GetCursorInfo(&mut ci) == 0 || ci.flags & CURSOR_SHOWING == 0 {
+                return;
+            }
+            let mut info: ICONINFO = zeroed();
+            if GetIconInfo(ci.hCursor, &mut info) == 0 {
+                return;
+            }
+            let k = self.w as f32 / self.area.width() as f32;
+            let x = (ci.ptScreenPos.x - self.area.left) as f32 * k - info.xHotspot as f32;
+            let y = (ci.ptScreenPos.y - self.area.top) as f32 * k - info.yHotspot as f32;
+            DrawIconEx(self.mem, x as i32, y as i32, ci.hCursor, 0, 0, 0, null_mut(), DI_NORMAL);
+            DeleteObject(info.hbmMask);
+            DeleteObject(info.hbmColor);
+        }
+    }
+
+    impl Drop for Grabber {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.mem, self.old);
+                DeleteObject(self.dib);
+                DeleteDC(self.mem);
+                ReleaseDC(null_mut(), self.screen);
+            }
+        }
+    }
 
     /// Grab every monitor at once.
     pub fn capture_virtual_screen() -> Result<Screenshot, String> {
+        let (x, y, w, h) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let image = Grabber::new(IRect { left: x, top: y, right: x + w, bottom: y + h })?.grab_image()?;
+        Ok(Screenshot { image, origin: (x, y) })
+    }
+
+    /// The whole monitor the mouse is on.
+    pub fn monitor_under_cursor() -> IRect {
         unsafe {
-            let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if w <= 0 || h <= 0 {
-                return Err("Could not determine the screen size.".into());
-            }
-            let screen = GetDC(null_mut());
-            if screen.is_null() {
-                return Err("Could not access the screen.".into());
-            }
-            let mem = CreateCompatibleDC(screen);
-            let mut info: BITMAPINFO = zeroed();
-            info.bmiHeader = BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // top-down rows
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..zeroed()
-            };
-            let mut bits: *mut core::ffi::c_void = null_mut();
-            let dib = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if dib.is_null() || bits.is_null() {
-                DeleteDC(mem);
-                ReleaseDC(null_mut(), screen);
-                return Err("Could not allocate the capture bitmap.".into());
-            }
-            let old = SelectObject(mem, dib);
-            let ok = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
-            let result = if ok != 0 {
-                let len = (w as usize) * (h as usize) * 4;
-                let bgra = std::slice::from_raw_parts(bits as *const u8, len);
-                let mut rgba = Vec::with_capacity(len);
-                for px in bgra.as_chunks::<4>().0 {
-                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
-                }
-                RgbaImage::from_raw(w as u32, h as u32, rgba)
-                    .map(|image| Screenshot { image, origin: (x, y) })
-                    .ok_or_else(|| "Capture buffer size mismatch.".to_string())
-            } else {
-                Err("The screen could not be captured (BitBlt failed).".into())
-            };
-            SelectObject(mem, old);
-            DeleteObject(dib);
-            DeleteDC(mem);
-            ReleaseDC(null_mut(), screen);
-            result
+            let mut pt = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
+            let r = mi.rcMonitor;
+            IRect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
         }
     }
 

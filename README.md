@@ -49,6 +49,18 @@ Pixelate, blur or cover names, emails and links before you share.
 Press <kbd>Ctrl</kbd>+<kbd>T</kbd>. It uses the text recognition built into Windows, so nothing leaves your PC.
 </td>
 </tr>
+<tr>
+<td valign="top">
+<img src="docs/images/scroll.png" alt="A long page being captured, with a bar showing how tall the picture is so far.">
+<h3>Snip more than fits on the screen</h3>
+Press <kbd>S</kbd> while snipping. Snipi scrolls to the end and joins it all into one picture.
+</td>
+<td valign="top">
+<img src="docs/images/clip.png" alt="A screen clip being recorded, with a timer and a Stop button.">
+<h3>Send a quick screen clip</h3>
+Press <kbd>C</kbd> while snipping, drag, and stop when you're done. The video is copied, ready to paste into a chat.
+</td>
+</tr>
 </table>
 
 ### Quick snips stay quick
@@ -70,6 +82,8 @@ editor. Choose **Pin** to keep the snip on top of your other windows.
 | Area | What you get |
 |---|---|
 | **Capture** | Rectangle, Window and Full-screen modes; 0/3/5/10 s delay; frozen, dimmed overlay across all monitors with live size readout and a magnifier; global hotkeys **PrtScn** and **Alt+Shift+S** (you can change the second one in Settings) |
+| **Scrolling snip** | Press **S** while snipping, or use the New snip or tray menu. Drag around the part that scrolls, or click a window. Snipi scrolls to the end; move the mouse or press Enter to finish early, Esc to cancel. Sticky headers and footers appear once. Up to 16,000 pixels tall |
+| **Screen clip** | Press **C** while snipping, or use the New snip or tray menu. An MP4 of part of the screen at 30 fps, up to 5 minutes, saved in `Videos\Snipi` and copied as a file. Stop with the button or the snip shortcut. No sound and no editing: for that, use a full recorder such as OBS |
 | **After a snip** | Copied automatically, ready to paste. If the editor is in the tray, a small popup offers Annotate, Save or Pin |
 | **Look** | Dark and light themes. Follows Windows by default; choose one in Settings |
 | **Hide and explain** | Pixelate, blur or cover private details; numbered step markers |
@@ -77,7 +91,7 @@ editor. Choose **Pin** to keep the snip on top of your other windows.
 | **Pin** | Keep a snip on top of other windows. Drag to move, scroll to resize, Esc or double-click to close |
 | **Recent snips** | The last 50 snips are kept on this computer (Ctrl+R). Change the number, turn it off or delete them in Settings |
 | **Remembered settings** | Theme, tool colours and sizes, snip mode, delay and export background survive a restart |
-| **Background / tray** | Closing the window hides Snipi to the system tray so the hotkeys keep working; tray menu: Open, New snip, Start with Windows, Exit. "Start with Windows" launches it straight into the tray at sign-in. Only one copy runs; launching again brings it forward |
+| **Background / tray** | Closing the window hides Snipi to the system tray so the hotkeys keep working; tray menu: Open, New snip, Scrolling snip, Screen clip, Start with Windows, Exit. "Start with Windows" launches it straight into the tray at sign-in. Only one copy runs; launching again brings it forward |
 | **Text boxes** | Click to add, drag to move, double-click (or Enter) to edit again at any time. Font (Segoe UI, Arial, Times, Consolas, Comic Sans), size, bold, colour, optional background. Corner handle scales the text |
 | **Annotations** | Pen, highlighter, rectangle, ellipse, arrow (Shift = square/circle/45°). All are layers: select, move, recolour, resize, delete |
 | **Canvas / stitching** | New snips land below existing ones. Drag snips freely with **edge snapping** (Alt disables), or use **Stitch** (top to bottom or side by side, optional gap). Annotations sitting on a snip travel with it |
@@ -103,7 +117,7 @@ Snipi's Settings show whether each hotkey is active). Then turn on **Start with 
 (or the tray menu entry) so Snipi is always waiting in the tray. Put the exe somewhere permanent
 first, e.g. `%LOCALAPPDATA%\Programs\Snipi\`, since the startup entry points at its location.
 
-1. **New snip** (or PrtScn / Ctrl+N / Alt+Shift+S). Drag a region, or press **W** to click a window, **F** for full screen, **Esc** to cancel.
+1. **New snip** (or PrtScn / Ctrl+N / Alt+Shift+S). Drag a region, or press **W** to click a window, **F** for full screen, **S** for a scrolling snip, **C** for a screen clip, **Esc** to cancel.
 2. The snip appears on the canvas. Take more snips; each goes below the previous one.
 3. Arrange: drag snips (they snap edge-to-edge), or **Stitch** under the layer thumbnails.
 4. Annotate with the toolbar tools. Shortcuts: **V** select, **T** text, **P** pen, **H** highlighter, **R** rectangle, **E** ellipse, **A** arrow, **C** crop, **S** step number, **B** blur. Press **F1** for the full list.
@@ -154,8 +168,10 @@ src/
   autostart.rs    "Start with Windows": HKCU\...\CurrentVersion\Run entry with --background
   settings.rs     preferences in %APPDATA%\Snipi\settings.json
   recent.rs       snip history in %LOCALAPPDATA%\Snipi\recent
+  scroll.rs       scrolling snips: wheel, wait, find the shift, join
+  record.rs       screen clips: H.264 in MP4 through Media Foundation, loaded on first use
   ocr.rs          text recognition (Windows.Media.Ocr)
-  float.rs        native after-snip popup and pinned snips
+  float.rs        native after-snip popup, pinned snips, and the capture bar and outline
   theme.rs        the dark and light palettes
   tools.rs        tool list with labels, shortcuts and hints; tool colours and sizes
   app.rs          egui application: state, commands, shortcuts
