@@ -178,7 +178,7 @@ src/
   chrome.rs       floating title strip, toolbars, options bar, layer thumbnails, menus
   dialogs.rs      Settings, Recent snips, Text in the image, Shortcuts, save prompt
   canvas.rs       canvas view (pan/zoom), tool gestures, snapping, handles, crop UI, in-place text editor
-  icons.rs        vector toolbar icons and the app icon
+  icons.rs        vector toolbar icons and the window icon (the one in the .exe is assets/snipi.ico)
 examples/demo_project.rs   builds a sample stitched + annotated project from image files
 ```
 
@@ -195,7 +195,7 @@ Key design decisions:
 
 ## Testing
 
-`./build.ps1 test` runs 53 unit tests covering the model (hit-testing, crop maths, z-order, stitching
+`./build.ps1 test` runs 60 unit tests covering the model (hit-testing, crop maths, z-order, stitching
 with annotation carry-over, duplication), undo/redo, geometry, text measurement/rasterisation,
 export (pixel-exact stitching, crop+scale, padding/background, hidden/selected layers, annotations),
 project save/load round-trip and rejection of bad files, snapping, and a real GDI screen capture. It also covers redaction, theme contrast, settings, history and hotkeys.

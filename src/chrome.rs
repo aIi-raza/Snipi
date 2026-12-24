@@ -67,6 +67,12 @@ pub enum Look {
     Plain,
 }
 
+/// Where to put a line of text so its capitals are centred on `y`. Centring the line box
+/// instead leaves text low, because the box has more room above the letters than below.
+fn text_top(ui: &Ui, font: FontId, y: f32) -> f32 {
+    y - ui.painter().layout_no_wrap("H".to_owned(), font, Color32::WHITE).mesh_bounds.center().y
+}
+
 /// A pill-shaped text button.
 pub fn pill(ui: &mut Ui, label: &str, icon: Option<Icon>, look: Look, height: f32) -> Response {
     let p = theme::current(ui.ctx());
@@ -93,7 +99,8 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Icon>, look: Look, height: f3
     if let Some(i) = icon {
         icons::paint(ui.painter(), pos2(x + 9.0, rect.center().y), 18.0, i, ink);
     }
-    ui.painter().galley(pos2(x + icon_w, rect.center().y - galley.size().y * 0.5), galley, ink);
+    let top = text_top(ui, bold(14.0), rect.center().y);
+    ui.painter().galley(pos2(x + icon_w, top), galley, ink);
     focus_ring(ui, &r, rect, height * 0.5);
     r
 }
@@ -107,10 +114,30 @@ fn drop_button(ui: &mut Ui, text: &str, label: &str) -> Response {
     if r.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(18), theme::mix(p.panel, p.ink, 0.12));
     }
-    ui.painter().galley(pos2(rect.min.x + 12.0, rect.center().y - galley.size().y * 0.5), galley, p.ink);
+    let top = text_top(ui, FontId::proportional(14.0), rect.center().y);
+    ui.painter().galley(pos2(rect.min.x + 12.0, top), galley, p.ink);
     icons::paint(ui.painter(), pos2(rect.max.x - 16.0, rect.center().y), 14.0, Icon::Down, p.ink);
     focus_ring(ui, &r, rect, 18.0);
     r.on_hover_text(label)
+}
+
+/// Says how many layers are out of sight in one direction; clicking shows them.
+fn more_layers(ui: &mut Ui, count: usize, icon: Icon, place: &str) -> bool {
+    let p = theme::current(ui.ctx());
+    let (rect, r) = ui.allocate_exact_size(vec2(76.0, 26.0), Sense::click());
+    if count == 0 {
+        return false; // the space stays, so the tiles don't jump while scrolling
+    }
+    let label = format!("{count} more {place}");
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let fill = if r.hovered() { theme::mix(p.panel, p.ink, 0.12) } else { p.panel };
+    ui.painter().rect_filled(rect, CornerRadius::same(13), fill);
+    icons::paint(ui.painter(), pos2(rect.min.x + 14.0, rect.center().y), 14.0, icon, p.ink);
+    let top = text_top(ui, bold(13.0), rect.center().y);
+    let galley = ui.painter().layout_no_wrap(format!("{count} more"), bold(13.0), p.ink);
+    ui.painter().galley(pos2(rect.min.x + 24.0, top), galley, p.ink);
+    focus_ring(ui, &r, rect, 13.0);
+    r.on_hover_text(label).clicked()
 }
 
 fn swatch(ui: &mut Ui, color: Color32, name: &str, selected: bool) -> Response {
@@ -686,8 +713,28 @@ impl SnipiApp {
         let mut reveal = None;
         Area::new(Id::unique("layers")).anchor(Align2::RIGHT_CENTER, vec2(-18.0, -16.0)).show(ctx, |ui| {
             ui.set_width(tile.x + 12.0);
-            ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
+            ui.spacing_mut().item_spacing.y = 10.0;
+            let pitch = tile.y + 10.0;
+            let count = self.doc.layers.len();
+            let crowded = count as f32 * pitch + 20.0 > max_height;
+            let list_height = if crowded { max_height - 72.0 } else { max_height };
+            let scroll_id = Id::unique("layer scroll");
+            let mut offset = ctx.data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+            // Layers whose tile is mostly out of sight, at the last scroll position.
+            let above = ((offset / pitch).round() as usize).min(count);
+            let shown = (list_height / pitch).round() as usize;
+            let page = (shown.max(2) - 1) as f32 * pitch;
+            let mut jump = None;
+            if crowded && more_layers(ui, above, Icon::Up, "above") {
+                jump = Some((offset - page).max(0.0));
+            }
+            // An `Area` offers only the height it had before, so ask for the full height:
+            // otherwise the list stays one tile tall after the first snip.
+            let mut area = ScrollArea::vertical().max_height(list_height).min_scrolled_height(list_height);
+            if let Some(to) = ctx.data_mut(|d| d.remove_temp::<f32>(scroll_id.with("jump"))) {
+                area = area.vertical_scroll_offset(to);
+            }
+            let out = area.show(ui, |ui| {
                 ui.add_space(6.0);
                 let layers = self.doc.layers.clone(); // cheap: pixels are shared
                 for layer in layers.iter().rev() {
@@ -746,6 +793,15 @@ impl SnipiApp {
                 }
                 ui.add_space(4.0);
             });
+            offset = out.state.clamped_offset().y;
+            ctx.data_mut(|d| d.insert_temp(scroll_id, offset));
+            if crowded && more_layers(ui, count.saturating_sub(above + shown), Icon::Down, "below") {
+                jump = Some(offset + page);
+            }
+            if let Some(to) = jump {
+                ctx.data_mut(|d| d.insert_temp(scroll_id.with("jump"), to));
+                ctx.request_repaint();
+            }
             if self.doc.layers.iter().filter(|l| l.is_image() && l.visible).count() >= 2 {
                 ui.vertical_centered(|ui| {
                     let text = egui::Button::new(RichText::new("Stitch").font(bold(13.0))).frame(false);

@@ -7,15 +7,15 @@ use egui::{pos2, Color32, Painter, Pos2, Rect, Shape, Stroke};
 pub enum Icon {
     Select, Crop, Text, Arrow, Rectangle, Ellipse, Pen, Highlighter, Step, Blur,
     Undo, Redo, Copy, Plus, Down, Trash, Close, Minimize, Maximize, Restore, Pin, Save, More,
-    Scroll, Clip, Play, Folder,
+    Scroll, Clip, Play, Folder, Up,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 27] = [
+    pub const ALL: [Icon; 28] = [
         Icon::Select, Icon::Crop, Icon::Text, Icon::Arrow, Icon::Rectangle, Icon::Ellipse, Icon::Pen,
         Icon::Highlighter, Icon::Step, Icon::Blur, Icon::Undo, Icon::Redo, Icon::Copy, Icon::Plus,
         Icon::Down, Icon::Trash, Icon::Close, Icon::Minimize, Icon::Maximize, Icon::Restore, Icon::Pin,
-        Icon::Save, Icon::More, Icon::Scroll, Icon::Clip, Icon::Play, Icon::Folder,
+        Icon::Save, Icon::More, Icon::Scroll, Icon::Clip, Icon::Play, Icon::Folder, Icon::Up,
     ];
 
     /// Commands: `M x y`, `L x y`, `C` (cubic), `O cx cy rx ry` (ellipse), `Z`. All absolute.
@@ -36,6 +36,7 @@ impl Icon {
             Icon::Copy => "M 9 9 L 20 9 L 20 20 L 9 20 Z M 5 15 L 4 15 L 4 4 L 15 4 L 15 5",
             Icon::Plus => "M 12 5 L 12 19 M 5 12 L 19 12",
             Icon::Down => "M 6 9 L 12 15 L 18 9",
+            Icon::Up => "M 6 15 L 12 9 L 18 15",
             Icon::Trash => "M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7",
             Icon::Close => "M 6 6 L 18 18 M 18 6 L 6 18",
             Icon::Minimize => "M 6 12 L 18 12",

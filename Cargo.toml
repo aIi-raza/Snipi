@@ -1,6 +1,6 @@
 [package]
 name = "snipi"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.88"
 description = "Snipi - a screenshot, annotation and snip-stitching tool for Windows"
