@@ -1,13 +1,69 @@
+<div align="center">
+
+<img src="docs/images/icon.png" width="88" alt="">
+
 # Snipi
 
-A Windows screenshot and annotation tool written in Rust, modelled on the Windows 11 Snipping Tool,
-with one addition: a **canvas workspace** where you can combine and stitch several snips while every
-snip and every annotation stays editable until you export.
+**A snipping tool for Windows that lets you keep editing.**<br>
+Take several snips, join them into one picture, mark it up, and change any of it later.
 
-Builds to a single standalone `snipi.exe` (~8.5 MB). It needs no installer, runtime or DLLs beyond
-what ships with Windows 10/11.
+Windows 10 and 11 &nbsp;|&nbsp; One 9 MB file, nothing to install &nbsp;|&nbsp; Works offline &nbsp;|&nbsp; Written in Rust
 
-## Features
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/editor-light.png">
+  <img src="docs/images/editor-dark.png" width="900" alt="The Snipi editor with two snips joined together, an email address hidden, and a red arrow with the note Should be $70.50.">
+</picture>
+
+<sub>Snipi follows your Windows theme. These pictures follow your GitHub theme.</sub>
+
+</div>
+
+## What it does
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/images/select.png" alt="Selecting part of the screen, with the size shown and a magnifier beside the pointer.">
+<h3>Snip exactly what you need</h3>
+Press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> and drag. A magnifier shows every pixel. You can also snip a window or the full screen.
+</td>
+<td width="50%" valign="top">
+<img src="docs/images/stitch.png" alt="The Stitch menu with Top to bottom and Side by side.">
+<h3>Join snips into one picture</h3>
+Drag snips until they snap together, or let Stitch line them up. Your drawings move with them.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/images/hide.png" alt="An email address hidden by pixelation.">
+<h3>Hide private details</h3>
+Pixelate, blur or cover names, emails and links before you share.
+</td>
+<td valign="top">
+<img src="docs/images/copy-text.png" alt="Text read from a snip, with a Copy text button.">
+<h3>Copy the text in a picture</h3>
+Press <kbd>Ctrl</kbd>+<kbd>T</kbd>. It uses the text recognition built into Windows, so nothing leaves your PC.
+</td>
+</tr>
+</table>
+
+### Quick snips stay quick
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/popup-light.png">
+  <img src="docs/images/popup-dark.png" width="440" alt="The popup after a snip: Snip copied, with Annotate, Save and Pin buttons.">
+</picture>
+</div>
+
+Every snip is copied straight away. When Snipi is in the tray, this small popup appears instead of the
+editor. Choose **Pin** to keep the snip on top of your other windows.
+
+<details>
+<summary><b>Everything it can do</b></summary>
+<br>
 
 | Area | What you get |
 |---|---|
@@ -27,6 +83,25 @@ what ships with Windows 10/11.
 | **Output** | Copy to clipboard (Ctrl+C), export PNG/JPEG/BMP (Ctrl+E), white or transparent background. With a selection, only the selected layers are exported |
 | **Projects** | Save/open `.snipi` projects that keep every layer editable across sessions |
 | **Input** | Paste images (Ctrl+V), drag-and-drop image files, open files from the command line |
+
+</details>
+
+## Using it
+
+**Make PrtScn open Snipi:** Windows Settings > Accessibility > Keyboard > turn **off**
+"Use the Print screen key to open screen capture" (otherwise Windows keeps the key for itself;
+Snipi's Settings show whether each hotkey is active). Then turn on **Start with Windows** in Settings
+(or the tray menu entry) so Snipi is always waiting in the tray. Put the exe somewhere permanent
+first, e.g. `%LOCALAPPDATA%\Programs\Snipi\`, since the startup entry points at its location.
+
+1. **New snip** (or PrtScn / Ctrl+N / Alt+Shift+S). Drag a region, or press **W** to click a window, **F** for full screen, **Esc** to cancel.
+2. The snip appears on the canvas. Take more snips; each goes below the previous one.
+3. Arrange: drag snips (they snap edge-to-edge), or **Stitch** under the layer thumbnails.
+4. Annotate with the toolbar tools. Shortcuts: **V** select, **T** text, **P** pen, **H** highlighter, **R** rectangle, **E** ellipse, **A** arrow, **C** crop, **S** step number, **B** blur. Press **F1** for the full list.
+5. **Copy** or **Export**, or **Save project** (Ctrl+S) to keep everything editable.
+
+Navigation: scroll to pan, Ctrl+scroll to zoom, Space+drag or middle-drag to pan, Ctrl+0 fit, Ctrl+1 actual pixels.
+Editing: Delete, Ctrl+D duplicate, arrows nudge (Shift = 10 px), Ctrl+A select all, Ctrl+Z / Ctrl+Y undo/redo.
 
 ## Building
 
@@ -48,24 +123,8 @@ what ships with Windows 10/11.
 The release exe is stripped and uses LTO. Its imports are Windows system DLLs only (verify with
 `llvm-objdump -p target\release\snipi.exe | Select-String "DLL Name"`).
 
-## Using it
-
-**Make PrtScn open Snipi:** Windows Settings > Accessibility > Keyboard > turn **off**
-"Use the Print screen key to open screen capture" (otherwise Windows keeps the key for itself;
-Snipi's Settings show whether each hotkey is active). Then turn on **Start with Windows** in Settings
-(or the tray menu entry) so Snipi is always waiting in the tray. Put the exe somewhere permanent
-first, e.g. `%LOCALAPPDATA%\Programs\Snipi\`, since the startup entry points at its location.
-
-1. **New snip** (or PrtScn / Ctrl+N / Alt+Shift+S). Drag a region, or press **W** to click a window, **F** for full screen, **Esc** to cancel.
-2. The snip appears on the canvas. Take more snips; each goes below the previous one.
-3. Arrange: drag snips (they snap edge-to-edge), or **Stitch** under the layer thumbnails.
-4. Annotate with the toolbar tools. Shortcuts: **V** select, **T** text, **P** pen, **H** highlighter, **R** rectangle, **E** ellipse, **A** arrow, **C** crop, **S** step number, **B** blur. Press **F1** for the full list.
-5. **Copy** or **Export**, or **Save project** (Ctrl+S) to keep everything editable.
-
-Navigation: scroll to pan, Ctrl+scroll to zoom, Space+drag or middle-drag to pan, Ctrl+0 fit, Ctrl+1 actual pixels.
-Editing: Delete, Ctrl+D duplicate, arrows nudge (Shift = 10 px), Ctrl+A select all, Ctrl+Z / Ctrl+Y undo/redo.
-
-## Architecture
+<details>
+<summary><b>How the code is organised</b></summary>
 
 ```
 src/
@@ -106,6 +165,8 @@ Key design decisions:
 * **One text rasteriser** for both canvas and export, so text looks the same on screen and in the
   exported image. While a text box is being edited, egui draws it using the same font file.
 * **Everything is a layer, nothing is baked.** Pixels are only flattened at copy/export time.
+
+</details>
 
 ## Testing
 

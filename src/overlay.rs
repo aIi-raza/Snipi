@@ -215,7 +215,7 @@ mod win {
                 return None;
             }
             let zoom = (MAG_ZOOM as f32 * self.scale) as i32;
-            let (w, h) = (MAG_CELLS * zoom + 4, MAG_CELLS * zoom + 4 + (34.0 * self.scale) as i32);
+            let (w, h) = (MAG_CELLS * zoom + 4, MAG_CELLS * zoom + 4 + (54.0 * self.scale) as i32);
             let gap = (24.0 * self.scale) as i32;
             let place = |c: i32, size: i32, max: i32| if c + gap + size <= max { c + gap } else { c - gap - size };
             let (left, top) = (place(self.cursor.0, w, self.w), place(self.cursor.1, h, self.h));
@@ -238,7 +238,7 @@ mod win {
             FrameRect(dc, &RECT { left: mx - 2, top: my - 2, right: mx + zoom + 2, bottom: my + zoom + 2 }, self.panel);
             let c = GetPixel(self.bright.dc, cx, cy);
             let text = format!(
-                "{}, {}   #{:02X}{:02X}{:02X}",
+                "{}, {}\n#{:02X}{:02X}{:02X}",
                 cx + self.origin.0,
                 cy + self.origin.1,
                 c & 0xFF,
@@ -248,7 +248,7 @@ mod win {
             let w = wide(&text);
             let mut tr = RECT { left: x + 4, top: y + side + (7.0 * self.scale) as i32, right: r.right, bottom: r.bottom };
             SetTextColor(dc, LIGHT);
-            DrawTextW(dc, w.as_ptr(), -1, &mut tr, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(dc, w.as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX);
         }
 
         unsafe fn paint(&self, target: HDC, clip: &RECT) {
