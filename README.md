@@ -9,6 +9,8 @@ Take several snips, join them into one picture, mark it up, and change any of it
 
 Windows 10 and 11 &nbsp;|&nbsp; One 9 MB file, nothing to install &nbsp;|&nbsp; Works offline &nbsp;|&nbsp; Written in Rust
 
+**[Download snipi.exe](https://github.com/aIi-raza/Snipi/releases/latest/download/snipi.exe)**
+
 <br>
 
 <picture>
@@ -85,6 +87,13 @@ editor. Choose **Pin** to keep the snip on top of your other windows.
 | **Input** | Paste images (Ctrl+V), drag-and-drop image files, open files from the command line |
 
 </details>
+
+## Getting started
+
+1. [Download snipi.exe](https://github.com/aIi-raza/Snipi/releases/latest/download/snipi.exe) and put it
+   somewhere permanent, such as `%LOCALAPPDATA%\Programs\Snipi\`.
+2. Run it. Windows may warn about an unknown publisher, because the file isn't signed. Choose
+   **More info**, then **Run anyway**. You can also [build it yourself](#building).
 
 ## Using it
 
@@ -200,3 +209,7 @@ Version 0.1.0 was also tested end to end with simulated mouse/keyboard input:
 * Reading text needs a Windows language pack with OCR for the language in the snip.
 * Hotkeys only work while Snipi is running, which is why it lives in the tray and can start with Windows.
 * Mixed-DPI multi-monitor capture is implemented in physical pixels but was only tested on a single monitor.
+
+## Licence
+
+[MIT](LICENSE)
