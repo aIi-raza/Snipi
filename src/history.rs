@@ -7,15 +7,28 @@ pub struct History {
     undo: Vec<Document>,
     redo: Vec<Document>,
     limit: usize,
+    revision: u64,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), limit: 200 }
+        Self { undo: Vec::new(), redo: Vec::new(), limit: 200, revision: 0 }
     }
 }
 
 impl History {
+    /// Changes whenever history is recorded or rewound.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Put `doc` back to the last checkpoint and forget it (an abandoned drag).
+    pub fn revert(&mut self, doc: &mut Document) {
+        if let Some(prev) = self.undo.pop() {
+            *doc = prev;
+        }
+    }
+
     /// Record `doc` as it is *before* a modification.
     pub fn checkpoint(&mut self, doc: &Document) {
         self.push(doc.clone());
@@ -23,6 +36,7 @@ impl History {
 
     /// Record an already-captured snapshot of the state before a modification.
     pub fn push(&mut self, before: Document) {
+        self.revision += 1;
         if self.undo.last() == Some(&before) {
             return;
         }
@@ -39,6 +53,7 @@ impl History {
     }
 
     pub fn undo(&mut self, doc: &mut Document) -> bool {
+        self.revision += 1;
         match self.undo.pop() {
             Some(prev) => {
                 self.redo.push(std::mem::replace(doc, prev));
@@ -49,6 +64,7 @@ impl History {
     }
 
     pub fn redo(&mut self, doc: &mut Document) -> bool {
+        self.revision += 1;
         match self.redo.pop() {
             Some(next) => {
                 self.undo.push(std::mem::replace(doc, next));
@@ -67,6 +83,7 @@ impl History {
     }
 
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.undo.clear();
         self.redo.clear();
     }

@@ -38,8 +38,8 @@ mod win {
     use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush,
-        DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetDeviceCaps,
-        InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetTextColor, UnionRect, BITMAPINFO,
+        DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetDeviceCaps, GetPixel,
+        InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchBlt, UnionRect, COLORONCOLOR, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT,
         DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ,
         LOGPIXELSY, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
@@ -57,10 +57,12 @@ mod win {
     };
 
     const CLASS_NAME: &str = "SnipiOverlayWindow";
-    /// Windows 11 accent blue (#0078D4) as a COLORREF (0x00BBGGRR).
-    const ACCENT: COLORREF = 0x00D4_7800;
-    const WHITE: COLORREF = 0x00FF_FFFF;
-    const PANEL: COLORREF = 0x0020_2020;
+    // The app palette as COLORREFs (0x00BBGGRR).
+    const LIGHT: COLORREF = 0x00E6_E8E8;
+    const PANEL: COLORREF = 0x0028_2114;
+    /// Magnifier: source pixels across (odd, so one is in the middle) and their size.
+    const MAG_CELLS: i32 = 17;
+    const MAG_ZOOM: i32 = 8;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -115,8 +117,9 @@ mod win {
         dim: Surface,
         back: Surface,
         font: HFONT,
-        accent: HBRUSH,
-        white: HBRUSH,
+        light: HBRUSH,
+        /// Display scale (1.0 at 96 DPI).
+        scale: f32,
         panel: HBRUSH,
         mode: OverlayMode,
         /// Window rectangles in client coordinates, front-most first.
@@ -133,8 +136,7 @@ mod win {
         fn drop(&mut self) {
             unsafe {
                 DeleteObject(self.font);
-                DeleteObject(self.accent);
-                DeleteObject(self.white);
+                DeleteObject(self.light);
                 DeleteObject(self.panel);
             }
         }
@@ -187,14 +189,66 @@ mod win {
             }
         }
 
-        /// Area that needs repainting for the current selection + its size label.
+        /// Area that needs repainting: the selection with its size label, and the magnifier.
         fn dirty_rect(&self) -> Option<RECT> {
-            self.selection().map(|r| RECT {
+            let sel = self.selection().map(|r| RECT {
                 left: r.left - 4,
                 top: r.top - 44,
                 right: r.right + 220,
                 bottom: r.bottom + 44,
-            })
+            });
+            let mag = self.magnifier().map(|r| RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+            match (sel, mag) {
+                (Some(a), Some(b)) => Some(RECT {
+                    left: a.left.min(b.left),
+                    top: a.top.min(b.top),
+                    right: a.right.max(b.right),
+                    bottom: a.bottom.max(b.bottom),
+                }),
+                (a, b) => a.or(b),
+            }
+        }
+
+        /// Where the magnifier goes: beside the cursor, flipped away from screen edges.
+        fn magnifier(&self) -> Option<IRect> {
+            if self.mode != OverlayMode::Rectangle || !self.client_bounds().contains(self.cursor.0, self.cursor.1) {
+                return None;
+            }
+            let zoom = (MAG_ZOOM as f32 * self.scale) as i32;
+            let (w, h) = (MAG_CELLS * zoom + 4, MAG_CELLS * zoom + 4 + (34.0 * self.scale) as i32);
+            let gap = (24.0 * self.scale) as i32;
+            let place = |c: i32, size: i32, max: i32| if c + gap + size <= max { c + gap } else { c - gap - size };
+            let (left, top) = (place(self.cursor.0, w, self.w), place(self.cursor.1, h, self.h));
+            Some(IRect { left, top, right: left + w, bottom: top + h })
+        }
+
+        /// Enlarged pixels around the cursor, with the position and colour of the middle one.
+        unsafe fn draw_magnifier(&self, dc: HDC, r: IRect) {
+            let zoom = (MAG_ZOOM as f32 * self.scale) as i32;
+            let side = MAG_CELLS * zoom;
+            let (cx, cy) = self.cursor;
+            FillRect(dc, &RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, self.panel);
+            SetStretchBltMode(dc, COLORONCOLOR as _);
+            let half = MAG_CELLS / 2;
+            let (x, y) = (r.left + 2, r.top + 2);
+            StretchBlt(dc, x, y, side, side, self.bright.dc, cx - half, cy - half, MAG_CELLS, MAG_CELLS, SRCCOPY);
+            // The middle pixel, outlined light and dark.
+            let (mx, my) = (x + half * zoom, y + half * zoom);
+            FrameRect(dc, &RECT { left: mx - 1, top: my - 1, right: mx + zoom + 1, bottom: my + zoom + 1 }, self.light);
+            FrameRect(dc, &RECT { left: mx - 2, top: my - 2, right: mx + zoom + 2, bottom: my + zoom + 2 }, self.panel);
+            let c = GetPixel(self.bright.dc, cx, cy);
+            let text = format!(
+                "{}, {}   #{:02X}{:02X}{:02X}",
+                cx + self.origin.0,
+                cy + self.origin.1,
+                c & 0xFF,
+                (c >> 8) & 0xFF,
+                (c >> 16) & 0xFF
+            );
+            let w = wide(&text);
+            let mut tr = RECT { left: x + 4, top: y + side + (7.0 * self.scale) as i32, right: r.right, bottom: r.bottom };
+            SetTextColor(dc, LIGHT);
+            DrawTextW(dc, w.as_ptr(), -1, &mut tr, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
         }
 
         unsafe fn paint(&self, target: HDC, clip: &RECT) {
@@ -207,9 +261,9 @@ mod win {
             if let Some(r) = self.selection() {
                 BitBlt(back, r.left, r.top, r.width(), r.height(), self.bright.dc, r.left, r.top, SRCCOPY);
                 let mut frame = RECT { left: r.left - 1, top: r.top - 1, right: r.right + 1, bottom: r.bottom + 1 };
-                FrameRect(back, &frame, self.accent);
+                FrameRect(back, &frame, self.light);
                 frame = RECT { left: r.left - 2, top: r.top - 2, right: r.right + 2, bottom: r.bottom + 2 };
-                FrameRect(back, &frame, self.accent);
+                FrameRect(back, &frame, self.panel);
                 let label = format!("{} × {}", r.width(), r.height());
                 let y = if r.top >= 36 { r.top - 34 } else { r.top + 6 };
                 self.draw_label(back, &label, r.left, y, self.panel);
@@ -220,6 +274,10 @@ mod win {
             let size = self.measure(back, text);
             let x = self.primary.left + (self.primary.width() - size.0) / 2 - 14;
             self.draw_label(back, text, x, self.primary.top + 24, self.panel);
+
+            if let Some(r) = self.magnifier() {
+                self.draw_magnifier(back, r);
+            }
 
             SelectObject(back, old_font);
             BitBlt(target, cx, cy, cw, ch, back, cx, cy, SRCCOPY);
@@ -238,7 +296,7 @@ mod win {
             let pad_y = 7;
             let boxr = RECT { left: x, top: y, right: x + tw + pad_x * 2, bottom: y + th + pad_y * 2 };
             FillRect(dc, &boxr, bg);
-            SetTextColor(dc, WHITE);
+            SetTextColor(dc, LIGHT);
             let mut tr = RECT { left: x + pad_x, top: y + pad_y, right: boxr.right, bottom: boxr.bottom };
             let w = wide(text);
             DrawTextW(dc, w.as_ptr(), -1, &mut tr, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
@@ -422,7 +480,7 @@ mod win {
 
             let face = wide("Segoe UI");
             let font = CreateFontW(
-                -(15 * dpi / 96),
+                -(14 * dpi / 96),
                 0,
                 0,
                 0,
@@ -458,8 +516,8 @@ mod win {
                 dim,
                 back,
                 font,
-                accent: CreateSolidBrush(ACCENT),
-                white: CreateSolidBrush(WHITE),
+                light: CreateSolidBrush(LIGHT),
+                scale: dpi as f32 / 96.0,
                 panel: CreateSolidBrush(PANEL),
                 mode,
                 windows: windows.iter().map(|wi| to_client(&wi.rect)).collect(),

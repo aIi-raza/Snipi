@@ -207,12 +207,87 @@ pub struct ShapeLayer {
     pub width: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RedactMode {
+    #[default]
+    Pixelate,
+    Blur,
+    /// Cover completely; nothing of the original shows through.
+    Solid,
+}
+
+impl RedactMode {
+    pub const ALL: [RedactMode; 3] = [RedactMode::Pixelate, RedactMode::Blur, RedactMode::Solid];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RedactMode::Pixelate => "Pixelate",
+            RedactMode::Blur => "Blur",
+            RedactMode::Solid => "Cover",
+        }
+    }
+}
+
+/// Hides whatever lies below it. The pixels underneath stay in the document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RedactLayer {
+    pub a: Pos2,
+    pub b: Pos2,
+    pub mode: RedactMode,
+    /// Block size or blur radius, in canvas pixels.
+    pub strength: f32,
+}
+
+impl RedactLayer {
+    /// Whole pixels, so the canvas preview and the export hide exactly the same area.
+    pub fn bounds(&self) -> Rect {
+        let r = Rect::from_two_pos(self.a, self.b);
+        Rect::from_min_max(r.min.floor(), r.max.ceil())
+    }
+}
+
+/// A numbered marker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepLayer {
+    pub center: Pos2,
+    pub number: u32,
+    /// Diameter in canvas pixels.
+    pub size: f32,
+    pub color: Color32,
+}
+
+impl StepLayer {
+    pub fn text_color(&self) -> Color32 {
+        let c = self.color;
+        let light = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+        if light > 150.0 { Color32::from_rgb(20, 33, 40) } else { Color32::WHITE }
+    }
+
+    /// The number, as a text box centred on the marker.
+    pub fn label(&self) -> TextLayer {
+        let digits = self.number.to_string();
+        let mut t = TextLayer {
+            pos: self.center,
+            size: self.size * if digits.len() > 2 { 0.42 } else { 0.56 },
+            text: digits,
+            color: self.text_color(),
+            background: Color32::TRANSPARENT,
+            bold: true,
+            font: FontChoice::SegoeUi,
+        };
+        t.pos = self.center - crate::text_render::measure(&t) * 0.5;
+        t
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LayerKind {
     Image(ImageLayer),
     Text(TextLayer),
     Stroke(StrokeLayer),
     Shape(ShapeLayer),
+    Redact(RedactLayer),
+    Step(StepLayer),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -245,6 +320,8 @@ impl Layer {
                 }
                 _ => Rect::from_two_pos(s.a, s.b).expand(s.width * 0.5),
             },
+            LayerKind::Redact(r) => r.bounds(),
+            LayerKind::Step(s) => Rect::from_center_size(s.center, Vec2::splat(s.size)),
         }
     }
 
@@ -257,13 +334,19 @@ impl Layer {
                 s.a += d;
                 s.b += d;
             }
+            LayerKind::Redact(r) => {
+                r.a += d;
+                r.b += d;
+            }
+            LayerKind::Step(s) => s.center += d,
         }
     }
 
     /// Does canvas point `p` touch this layer? `tol` is a slop distance in canvas units.
     pub fn hit(&self, p: Pos2, tol: f32) -> bool {
         match &self.kind {
-            LayerKind::Image(_) | LayerKind::Text(_) => self.bounds().contains(p),
+            LayerKind::Image(_) | LayerKind::Text(_) | LayerKind::Redact(_) => self.bounds().contains(p),
+            LayerKind::Step(s) => s.center.distance(p) <= s.size * 0.5 + tol,
             LayerKind::Stroke(s) => {
                 let reach = s.width * 0.5 + tol;
                 if s.points.len() == 1 {
@@ -303,6 +386,8 @@ impl Layer {
             LayerKind::Stroke(s) if s.highlighter => "Highlight",
             LayerKind::Stroke(_) => "Pen",
             LayerKind::Shape(s) => s.kind.label(),
+            LayerKind::Redact(_) => "Blur",
+            LayerKind::Step(_) => "Step",
         }
     }
 
@@ -393,6 +478,15 @@ impl Document {
             .filter(|l| l.visible && l.bounds().intersects(r))
             .map(|l| l.id)
             .collect()
+    }
+
+    /// The number the next step marker gets.
+    pub fn next_step_number(&self) -> u32 {
+        let used = self.layers.iter().filter_map(|l| match &l.kind {
+            LayerKind::Step(s) => Some(s.number),
+            _ => None,
+        });
+        used.max().unwrap_or(0).saturating_add(1)
     }
 
     /// Where the next captured snip goes: below everything else, left-aligned.

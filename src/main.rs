@@ -32,7 +32,8 @@ fn main() -> eframe::Result {
             .with_title("Snipi")
             .with_app_id("snipi")
             .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([760.0, 480.0])
+            .with_min_inner_size([900.0, 560.0])
+            .with_decorations(false)
             .with_icon(Arc::new(snipi::icons::app_icon(64)))
             .with_drag_and_drop(true),
         ..Default::default()

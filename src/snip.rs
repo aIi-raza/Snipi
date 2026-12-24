@@ -3,16 +3,23 @@
 //!
 //! Runs on a background thread; results come back over a channel and the UI thread
 //! is woken with `request_repaint`.
+//!
+//! If the editor was out of sight (tray or minimised), it stays there: the snip is copied
+//! and a small popup offers to annotate, save or pin it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use crate::settings::{self, Shared};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SnipMode {
+    #[default]
     Rectangle,
     Window,
     FullScreen,
@@ -31,16 +38,9 @@ impl SnipMode {
 }
 
 pub enum SnipOutcome {
-    Captured(RgbaImage),
+    Captured { image: RgbaImage, copied: bool },
     Cancelled,
     Failed(String),
-}
-
-/// Snip settings shared with the global-hotkey thread.
-#[derive(Clone, Copy, Debug)]
-pub struct SnipSettings {
-    pub mode: SnipMode,
-    pub delay_secs: u32,
 }
 
 #[derive(Clone)]
@@ -50,89 +50,173 @@ pub struct SnipLauncher {
     ctx: egui::Context,
     tx: Sender<SnipOutcome>,
     busy: Arc<AtomicBool>,
-    pub settings: Arc<Mutex<SnipSettings>>,
+    pub settings: Shared,
 }
 
 impl SnipLauncher {
-    pub fn new(hwnd: Option<isize>, ctx: egui::Context, tx: Sender<SnipOutcome>, settings: SnipSettings) -> Self {
-        Self { hwnd, ctx, tx, busy: Arc::new(AtomicBool::new(false)), settings: Arc::new(Mutex::new(settings)) }
+    pub fn new(hwnd: Option<isize>, ctx: egui::Context, tx: Sender<SnipOutcome>, settings: Shared) -> Self {
+        Self { hwnd, ctx, tx, busy: Arc::new(AtomicBool::new(false)), settings }
     }
 
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
     }
 
-    /// Start a snip with the current shared settings. Returns false if one is already running.
-    pub fn launch(&self) -> bool {
-        let settings = *self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        self.launch_with(settings)
+    pub fn repaint(&self) {
+        self.ctx.request_repaint();
     }
 
-    pub fn launch_with(&self, settings: SnipSettings) -> bool {
+    /// Start a snip after the chosen delay. Returns false if one is already running.
+    pub fn launch(&self) -> bool {
+        let delay = settings::lock(&self.settings).delay_secs;
+        self.start(delay)
+    }
+
+    pub fn launch_now(&self) -> bool {
+        self.start(0)
+    }
+
+    fn start(&self, delay_secs: u32) -> bool {
         if self.busy.swap(true, Ordering::SeqCst) {
             return false;
         }
         let me = self.clone();
         std::thread::Builder::new()
             .name("snipi-snip".into())
-            .spawn(move || {
-                let outcome = run(me.hwnd, settings);
-                me.busy.store(false, Ordering::SeqCst);
-                let _ = me.tx.send(outcome);
-                me.ctx.request_repaint();
-            })
+            .spawn(move || run(&me, delay_secs))
             .is_ok()
+    }
+
+    fn send(&self, outcome: SnipOutcome) {
+        let _ = self.tx.send(outcome);
+        self.ctx.request_repaint();
     }
 }
 
+pub fn copy_to_clipboard(img: &RgbaImage) -> Result<(), String> {
+    let data = arboard::ImageData {
+        width: img.width() as usize,
+        height: img.height() as usize,
+        bytes: img.as_raw().into(),
+    };
+    arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| format!("Could not copy: {e}"))
+}
+
+/// Ask where to save, starting with a dated name. `None` if the user cancelled.
+pub fn save_with_dialog(img: &RgbaImage, name: &str) -> Option<Result<std::path::PathBuf, String>> {
+    let path = rfd::FileDialog::new()
+        .set_title("Save image")
+        .set_file_name(format!("{name}.png"))
+        .add_filter("PNG image", &["png"])
+        .add_filter("JPEG image", &["jpg", "jpeg"])
+        .add_filter("Bitmap image", &["bmp"])
+        .save_file()?;
+    Some(crate::export::save_image(&path, img.clone()).map(|()| path))
+}
+
 #[cfg(windows)]
-fn run(hwnd: Option<isize>, settings: SnipSettings) -> SnipOutcome {
-    use crate::capture;
-    use crate::overlay::{self, OverlayMode, OverlayResult};
+fn run(me: &SnipLauncher, delay_secs: u32) {
+    use crate::float::{self, PopupAction};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
+        IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE,
     };
 
-    let hwnd = hwnd.map(|h| h as windows_sys::Win32::Foundation::HWND);
-    let was_minimized = hwnd.is_some_and(|h| unsafe { IsIconic(h) } != 0);
-    // Hidden in the tray when the hotkey was pressed?
-    let was_hidden = hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) } == 0);
+    let prefs = settings::lock(&me.settings).clone();
+    let hwnd = me.hwnd.map(|h| h as windows_sys::Win32::Foundation::HWND);
+    let minimized = hwnd.is_some_and(|h| unsafe { IsIconic(h) } != 0);
+    let hidden = hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) } == 0);
+    let out_of_sight = minimized || hidden;
+    float::close_popup();
     if let Some(h) = hwnd {
         unsafe { ShowWindow(h, SW_HIDE) };
     }
     // Give DWM time to actually remove our window (and finish any animation).
-    std::thread::sleep(Duration::from_millis(250) + Duration::from_secs(settings.delay_secs as u64));
+    let settle = if out_of_sight { 60 } else { 250 };
+    std::thread::sleep(Duration::from_millis(settle) + Duration::from_secs(delay_secs as u64));
 
-    let outcome = (|| {
-        let shot = capture::capture_virtual_screen()?;
-        let result = match settings.mode {
-            SnipMode::FullScreen => OverlayResult::FullScreen,
-            SnipMode::Rectangle => overlay::select_region(&shot, &capture::visible_windows(), OverlayMode::Rectangle),
-            SnipMode::Window => overlay::select_region(&shot, &capture::visible_windows(), OverlayMode::Window),
-        };
-        Ok::<_, String>(match result {
-            OverlayResult::Cancelled => SnipOutcome::Cancelled,
-            OverlayResult::FullScreen => SnipOutcome::Captured(shot.image),
-            OverlayResult::Region(r) => match shot.crop(r) {
-                Some(img) => SnipOutcome::Captured(img),
-                None => SnipOutcome::Cancelled,
-            },
-        })
-    })()
-    .unwrap_or_else(SnipOutcome::Failed);
-
-    // A cancelled snip leaves a tray-hidden Snipi hidden; anything else shows the result.
-    let stay_hidden = was_hidden && matches!(outcome, SnipOutcome::Cancelled);
-    if let Some(h) = hwnd.filter(|_| !stay_hidden) {
-        unsafe {
-            ShowWindow(h, if was_minimized { SW_RESTORE } else { SW_SHOW });
-            SetForegroundWindow(h);
+    let show_editor = || {
+        if let Some(h) = hwnd {
+            unsafe {
+                ShowWindow(h, if minimized { SW_RESTORE } else { SW_SHOW });
+                SetForegroundWindow(h);
+            }
         }
+    };
+    // Put the window back the way it was before the snip.
+    let put_back = || {
+        if !out_of_sight {
+            show_editor();
+        } else if let Some(h) = hwnd.filter(|_| minimized) {
+            unsafe { ShowWindow(h, SW_SHOWMINNOACTIVE) };
+        }
+    };
+
+    let captured = capture(prefs.snip_mode);
+    me.busy.store(false, Ordering::SeqCst);
+    let (image, at) = match captured {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            put_back();
+            return me.send(SnipOutcome::Cancelled);
+        }
+        Err(e) => {
+            show_editor();
+            return me.send(SnipOutcome::Failed(e));
+        }
+    };
+    let copied = prefs.auto_copy && copy_to_clipboard(&image).is_ok();
+    if prefs.keep_recent {
+        // Losing the history entry must not lose the snip.
+        let copy = image.clone();
+        std::thread::spawn(move || crate::recent::add(&copy, prefs.recent_limit));
     }
-    outcome
+    if !(out_of_sight && prefs.popup) {
+        show_editor();
+        return me.send(SnipOutcome::Captured { image, copied });
+    }
+    put_back();
+    match float::run_popup(&image, copied, prefs.theme.is_dark()) {
+        PopupAction::Annotate => {
+            show_editor();
+            me.send(SnipOutcome::Captured { image, copied });
+        }
+        PopupAction::Save => {
+            let name = format!("Snip {}", crate::recent::timestamp(false));
+            if let Some(Err(e)) = save_with_dialog(&image, &name) {
+                show_editor();
+                me.send(SnipOutcome::Captured { image, copied });
+                me.send(SnipOutcome::Failed(e));
+            }
+        }
+        PopupAction::Pin => float::pin(image, Some(at)),
+        PopupAction::Dismiss => {}
+    }
+}
+
+type Snip = (RgbaImage, (i32, i32));
+
+/// Freeze the screen and let the user choose. `None` if cancelled. The second value is
+/// where on the screen the snip came from.
+#[cfg(windows)]
+fn capture(mode: SnipMode) -> Result<Option<Snip>, String> {
+    use crate::capture::{capture_virtual_screen, visible_windows};
+    use crate::overlay::{select_region, OverlayMode, OverlayResult};
+
+    let shot = capture_virtual_screen()?;
+    let result = match mode {
+        SnipMode::FullScreen => OverlayResult::FullScreen,
+        SnipMode::Rectangle => select_region(&shot, &visible_windows(), OverlayMode::Rectangle),
+        SnipMode::Window => select_region(&shot, &visible_windows(), OverlayMode::Window),
+    };
+    Ok(match result {
+        OverlayResult::Cancelled => None,
+        OverlayResult::FullScreen => Some((shot.image, shot.origin)),
+        OverlayResult::Region(r) => shot.crop(r).map(|img| (img, (r.left, r.top))),
+    })
 }
 
 #[cfg(not(windows))]
-fn run(_hwnd: Option<isize>, _settings: SnipSettings) -> SnipOutcome {
-    SnipOutcome::Failed("Screen capture is only implemented for Windows.".into())
+fn run(me: &SnipLauncher, _delay_secs: u32) {
+    me.busy.store(false, Ordering::SeqCst);
+    me.send(SnipOutcome::Failed("Screen capture is only implemented for Windows.".into()));
 }

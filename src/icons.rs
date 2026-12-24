@@ -1,158 +1,141 @@
-//! Toolbar icons drawn as vectors (crisp at any DPI, no icon font needed).
+//! Interface icons as tiny vector paths on a 24 x 24 grid. The same shapes are drawn by
+//! egui in the editor and by tiny-skia in the native popup.
 
-use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui};
-
-use crate::app::ACCENT;
+use egui::{pos2, Color32, Painter, Pos2, Rect, Shape, Stroke};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
-    Select,
-    Text,
-    Pen,
-    Highlighter,
-    Rectangle,
-    Ellipse,
-    Arrow,
-    Crop,
-    Undo,
-    Redo,
+    Select, Crop, Text, Arrow, Rectangle, Ellipse, Pen, Highlighter, Step, Blur,
+    Undo, Redo, Copy, Plus, Down, Trash, Close, Minimize, Maximize, Restore, Pin, Save, More,
 }
 
-pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tooltip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let radius = CornerRadius::same(6);
-        if selected {
-            painter.rect_filled(rect, radius, ACCENT.gamma_multiply(0.18));
-            painter.rect_stroke(rect, radius, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
-        } else if resp.hovered() {
-            painter.rect_filled(rect, radius, ui.visuals().widgets.hovered.weak_bg_fill);
+impl Icon {
+    pub const ALL: [Icon; 23] = [
+        Icon::Select, Icon::Crop, Icon::Text, Icon::Arrow, Icon::Rectangle, Icon::Ellipse, Icon::Pen,
+        Icon::Highlighter, Icon::Step, Icon::Blur, Icon::Undo, Icon::Redo, Icon::Copy, Icon::Plus,
+        Icon::Down, Icon::Trash, Icon::Close, Icon::Minimize, Icon::Maximize, Icon::Restore, Icon::Pin,
+        Icon::Save, Icon::More,
+    ];
+
+    /// Commands: `M x y`, `L x y`, `C` (cubic), `O cx cy rx ry` (ellipse), `Z`. All absolute.
+    fn path(self) -> &'static str {
+        match self {
+            Icon::Select => "M 6 3 L 18 13 L 12 13.8 L 9.5 20 Z",
+            Icon::Crop => "M 7 2 L 7 17 L 22 17 M 2 7 L 17 7 L 17 22",
+            Icon::Text => "M 5 7 L 5 4 L 19 4 L 19 7 M 12 4 L 12 20 M 9 20 L 15 20",
+            Icon::Arrow => "M 5 19 L 19 5 M 10 5 L 19 5 L 19 14",
+            Icon::Rectangle => "M 4 6 L 20 6 L 20 18 L 4 18 Z",
+            Icon::Ellipse => "O 12 12 9 7",
+            Icon::Pen => "M 4 20 L 5 16 L 16 5 L 19 8 L 8 19 Z",
+            Icon::Highlighter => "M 4 21 L 20 21 M 8 15 L 16 4 L 20 7 L 12 18 L 8 18 Z",
+            Icon::Step => "O 12 12 9 9 M 10 9 L 12 7.5 L 12 16",
+            Icon::Blur => "M 12 3 C 12 3 18 9.5 18 14 C 18 17.3 15.3 20 12 20 C 8.7 20 6 17.3 6 14 C 6 9.5 12 3 12 3 Z M 12 17 C 13.7 17 15 15.7 15 14",
+            Icon::Undo => "M 9 5 L 4 10 L 9 15 M 4 10 L 14 10 C 17 10 19 12 19 15 C 19 18 17 20 14 20 L 11 20",
+            Icon::Redo => "M 15 5 L 20 10 L 15 15 M 20 10 L 10 10 C 7 10 5 12 5 15 C 5 18 7 20 10 20 L 13 20",
+            Icon::Copy => "M 9 9 L 20 9 L 20 20 L 9 20 Z M 5 15 L 4 15 L 4 4 L 15 4 L 15 5",
+            Icon::Plus => "M 12 5 L 12 19 M 5 12 L 19 12",
+            Icon::Down => "M 6 9 L 12 15 L 18 9",
+            Icon::Trash => "M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7",
+            Icon::Close => "M 6 6 L 18 18 M 18 6 L 6 18",
+            Icon::Minimize => "M 6 12 L 18 12",
+            Icon::Maximize => "M 6 6 L 18 6 L 18 18 L 6 18 Z",
+            Icon::Restore => "M 5 9 L 15 9 L 15 19 L 5 19 Z M 9 9 L 9 5 L 19 5 L 19 15 L 15 15",
+            Icon::Pin => "M 9 3 L 15 3 L 14 10 L 18 14 L 6 14 L 10 10 Z M 12 14 L 12 21",
+            Icon::Save => "M 5 4 L 16 4 L 19 7 L 19 20 L 5 20 Z M 8 4 L 8 9 L 15 9 L 15 4 M 8 20 L 8 14 L 16 14 L 16 20",
+            Icon::More => "O 5.5 12 0.9 0.9 O 12 12 0.9 0.9 O 18.5 12 0.9 0.9",
         }
-        let color = if selected { ACCENT } else { ui.visuals().text_color() };
-        paint_icon(painter, rect.shrink(7.0), icon, color);
     }
-    resp.on_hover_text(tooltip)
-}
 
-pub fn swatch(ui: &mut Ui, color: Color32, selected: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 32.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let c = rect.center();
-        if selected {
-            painter.circle_stroke(c, 10.0, Stroke::new(2.0, ACCENT));
-        } else if resp.hovered() {
-            painter.circle_stroke(c, 10.0, Stroke::new(1.0, ui.visuals().weak_text_color()));
+    /// Flattened outlines in grid units, each with a "closed" flag.
+    pub fn outlines(self) -> Vec<(Vec<Pos2>, bool)> {
+        let mut out: Vec<(Vec<Pos2>, bool)> = Vec::new();
+        let mut words = self.path().split_ascii_whitespace();
+        while let Some(cmd) = words.next() {
+            let mut num = || words.next().and_then(|w| w.parse::<f32>().ok()).expect("icon path number");
+            match cmd {
+                "M" => out.push((vec![pos2(num(), num())], false)),
+                "L" => {
+                    let p = pos2(num(), num());
+                    out.last_mut().expect("M first").0.push(p);
+                }
+                "C" => {
+                    let (c1, c2, end) = (pos2(num(), num()), pos2(num(), num()), pos2(num(), num()));
+                    let pts = &mut out.last_mut().expect("M first").0;
+                    let a = *pts.last().expect("M first");
+                    for i in 1..=10 {
+                        let t = i as f32 / 10.0;
+                        let u = 1.0 - t;
+                        let v = a.to_vec2() * (u * u * u)
+                            + c1.to_vec2() * (3.0 * u * u * t)
+                            + c2.to_vec2() * (3.0 * u * t * t)
+                            + end.to_vec2() * (t * t * t);
+                        pts.push(v.to_pos2());
+                    }
+                }
+                "O" => {
+                    let (cx, cy, rx, ry) = (num(), num(), num(), num());
+                    let r = Rect::from_center_size(pos2(cx, cy), egui::vec2(rx, ry) * 2.0);
+                    out.push((crate::geom::ellipse_points(r, 36), true));
+                }
+                "Z" => out.last_mut().expect("M first").1 = true,
+                other => panic!("bad icon command {other}"),
+            }
         }
-        painter.circle_filled(c, 7.5, color);
-        painter.circle_stroke(c, 7.5, Stroke::new(1.0, Color32::from_black_alpha(60)));
-    }
-    resp
-}
-
-fn paint_icon(p: &Painter, r: Rect, icon: Icon, color: Color32) {
-    let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
-    let s = Stroke::new(1.6, color);
-    match icon {
-        Icon::Select => {
-            let pts = vec![
-                at(0.22, 0.02),
-                at(0.22, 0.82),
-                at(0.42, 0.64),
-                at(0.56, 0.96),
-                at(0.70, 0.90),
-                at(0.56, 0.58),
-                at(0.84, 0.58),
-            ];
-            p.add(Shape::closed_line(pts, s));
-        }
-        Icon::Text => {
-            let s = Stroke::new(2.2, color);
-            p.line_segment([at(0.12, 0.12), at(0.88, 0.12)], s);
-            p.line_segment([at(0.5, 0.12), at(0.5, 0.92)], s);
-            p.line_segment([at(0.34, 0.92), at(0.66, 0.92)], Stroke::new(1.6, color));
-        }
-        Icon::Pen => {
-            let body = vec![at(0.78, 0.04), at(0.96, 0.22), at(0.32, 0.86), at(0.14, 0.68)];
-            p.add(Shape::closed_line(body, s));
-            p.add(Shape::convex_polygon(vec![at(0.14, 0.68), at(0.32, 0.86), at(0.04, 0.96)], color, Stroke::NONE));
-        }
-        Icon::Highlighter => {
-            p.line_segment([at(0.04, 0.88), at(0.96, 0.88)], Stroke::new(4.0, Color32::from_rgb(255, 214, 0)));
-            let body = vec![at(0.62, 0.04), at(0.90, 0.32), at(0.48, 0.74), at(0.20, 0.46)];
-            p.add(Shape::closed_line(body, s));
-            p.line_segment([at(0.20, 0.46), at(0.30, 0.72)], s);
-            p.line_segment([at(0.48, 0.74), at(0.30, 0.72)], s);
-        }
-        Icon::Rectangle => {
-            p.rect_stroke(Rect::from_min_max(at(0.06, 0.16), at(0.94, 0.84)), CornerRadius::same(1), s, StrokeKind::Middle);
-        }
-        Icon::Ellipse => {
-            let rr = Rect::from_min_max(at(0.04, 0.14), at(0.96, 0.86));
-            p.add(Shape::closed_line(crate::geom::ellipse_points(rr, 40), s));
-        }
-        Icon::Arrow => {
-            p.line_segment([at(0.08, 0.92), at(0.80, 0.20)], Stroke::new(1.8, color));
-            p.add(Shape::convex_polygon(vec![at(0.96, 0.04), at(0.90, 0.46), at(0.54, 0.10)], color, Stroke::NONE));
-        }
-        Icon::Crop => {
-            let s = Stroke::new(1.8, color);
-            p.add(Shape::line(vec![at(0.22, 0.0), at(0.22, 0.78), at(1.0, 0.78)], s));
-            p.add(Shape::line(vec![at(0.0, 0.22), at(0.78, 0.22), at(0.78, 1.0)], s));
-        }
-        Icon::Undo | Icon::Redo => {
-            let flip = icon == Icon::Redo;
-            let fx = |x: f32| if flip { 1.0 - x } else { x };
-            let c = at(fx(0.52), 0.58);
-            let radius = r.width() * 0.36;
-            let arc: Vec<Pos2> = (0..=16)
-                .map(|i| {
-                    let t = std::f32::consts::PI * (1.0 + i as f32 / 16.0 * 1.1);
-                    let x = (t.cos() * radius) * if flip { -1.0 } else { 1.0 };
-                    c + vec2(x, t.sin() * radius)
-                })
-                .collect();
-            let start = arc[0];
-            p.add(Shape::line(arc, s));
-            p.add(Shape::convex_polygon(
-                vec![start + vec2(0.0, 5.0), start + vec2(if flip { 4.5 } else { -4.5 }, -1.5), start + vec2(if flip { -4.5 } else { 4.5 }, -1.5)],
-                color,
-                Stroke::NONE,
-            ));
-        }
+        out
     }
 }
 
-/// The window/taskbar icon: a rounded accent square with white crop marks.
+/// Draw `icon` centred on `center`, `size` points across.
+pub fn paint(p: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32) {
+    let k = size / 24.0;
+    let stroke = Stroke::new(1.8 * k.max(0.8), color);
+    for (pts, closed) in icon.outlines() {
+        let pts: Vec<Pos2> = pts.iter().map(|q| center + (*q - pos2(12.0, 12.0)) * k).collect();
+        p.add(if closed { Shape::closed_line(pts, stroke) } else { Shape::line(pts, stroke) });
+    }
+}
+
+/// The window/taskbar icon: a rounded light square with dark crop marks.
 pub fn app_icon(size: u32) -> egui::IconData {
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     let s = size as f32;
-    let radius = s * 0.22;
-    let inside_rounded = |x: f32, y: f32| {
+    let radius = s * 0.24;
+    let coverage = |x: f32, y: f32| {
         let cx = x.clamp(radius, s - radius);
         let cy = y.clamp(radius, s - radius);
-        (x - cx).powi(2) + (y - cy).powi(2) <= radius * radius
+        (radius + 0.5 - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()).clamp(0.0, 1.0)
     };
     for y in 0..size {
         for x in 0..size {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let i = ((y * size + x) * 4) as usize;
-            if !inside_rounded(fx, fy) {
-                continue;
-            }
-            let mut c = [0u8, 103, 192, 255];
             let (u, v) = (fx / s, fy / s);
-            let t = 0.075;
-            let mark1 = (u - 0.30).abs() < t / 2.0 && (0.16..0.72).contains(&v)
-                || (v - 0.70).abs() < t / 2.0 && (0.30..0.84).contains(&u);
-            let mark2 = (u - 0.70).abs() < t / 2.0 && (0.28..0.84).contains(&v)
-                || (v - 0.30).abs() < t / 2.0 && (0.16..0.70).contains(&u);
-            if mark1 || mark2 {
-                c = [255, 255, 255, 255];
-            }
-            rgba[i..i + 4].copy_from_slice(&c);
+            let t = 0.09;
+            let mark1 = (u - 0.30).abs() < t / 2.0 && (0.16..0.74).contains(&v)
+                || (v - 0.70).abs() < t / 2.0 && (0.26..0.84).contains(&u);
+            let mark2 = (u - 0.70).abs() < t / 2.0 && (0.26..0.84).contains(&v)
+                || (v - 0.30).abs() < t / 2.0 && (0.16..0.74).contains(&u);
+            let c = if mark1 || mark2 { [0x14, 0x21, 0x28] } else { [0xE8, 0xE8, 0xE6] };
+            let i = ((y * size + x) * 4) as usize;
+            rgba[i..i + 3].copy_from_slice(&c);
+            rgba[i + 3] = (coverage(fx, fy) * 255.0) as u8;
         }
     }
     egui::IconData { rgba, width: size, height: size }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_parses_and_stays_on_the_grid() {
+        let grid = Rect::from_min_max(pos2(1.0, 1.0), pos2(23.0, 23.0));
+        for icon in Icon::ALL {
+            let outlines = icon.outlines();
+            assert!(!outlines.is_empty());
+            for (pts, _) in outlines {
+                assert!(pts.len() >= 2 && pts.iter().all(|p| grid.contains(*p)), "{icon:?}");
+            }
+        }
+    }
 }

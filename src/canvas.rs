@@ -12,12 +12,14 @@ use egui::{
     TextureOptions, Ui, Vec2,
 };
 
-use crate::app::{ExportBackground, SnipiApp, Tool, ACCENT};
+use crate::app::SnipiApp;
 use crate::geom;
 use crate::model::{
     CropRect, ImageLayer, Layer, LayerId, LayerKind, ShapeKind, ShapeLayer, StrokeLayer, TextLayer,
 };
 use crate::text_render;
+use crate::theme::{self, OUTLINE_DARK, OUTLINE_LIGHT};
+use crate::tools::Tool;
 
 const HANDLE_SIZE: f32 = 9.0;
 const HANDLE_REACH: f32 = 8.0;
@@ -65,11 +67,13 @@ enum Handle {
 pub struct TextureCache {
     images: HashMap<u64, TextureHandle>,
     texts: HashMap<LayerId, (u64, TextureHandle)>,
+    /// Blurred areas, with the layers they were made from (the blur itself comes last).
+    redacted: HashMap<LayerId, (Vec<Layer>, Option<TextureHandle>)>,
     checker: Option<TextureHandle>,
 }
 
 impl TextureCache {
-    fn image(&mut self, ctx: &egui::Context, img: &ImageLayer) -> TextureId {
+    pub(crate) fn image(&mut self, ctx: &egui::Context, img: &ImageLayer) -> TextureId {
         self.images
             .entry(img.uid)
             .or_insert_with(|| {
@@ -114,6 +118,32 @@ impl TextureCache {
         tid
     }
 
+    /// The picture a blur layer shows: everything below it, hidden the way export does it.
+    /// `None` if it is too large to preview.
+    fn redact(&mut self, ctx: &egui::Context, below: &[Layer], layer: &Layer) -> Option<TextureId> {
+        let region = layer.bounds();
+        let touching = || {
+            below.iter().filter(|l| l.visible && l.bounds().intersects(region)).chain(std::iter::once(layer))
+        };
+        if let Some((from, tex)) = self.redacted.get(&layer.id) {
+            if from.iter().eq(touching()) {
+                return tex.as_ref().map(|t| t.id());
+            }
+        }
+        let max_side = ctx.input(|i| i.max_texture_side) as f32;
+        let tex = (region.width() <= max_side && region.height() <= max_side)
+            .then(|| crate::export::render_region(touching(), region))
+            .flatten()
+            .map(|img| {
+                let size = [img.width() as usize, img.height() as usize];
+                let color = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                ctx.load_texture(format!("blur-{}", layer.id), color, TextureOptions::LINEAR)
+            });
+        let id = tex.as_ref().map(|t| t.id());
+        self.redacted.insert(layer.id, (touching().cloned().collect(), tex));
+        id
+    }
+
     fn checker(&mut self, ctx: &egui::Context) -> TextureId {
         self.checker
             .get_or_insert_with(|| {
@@ -139,6 +169,7 @@ impl TextureCache {
             .collect();
         self.images.retain(|k, _| uids.contains(k));
         self.texts.retain(|k, _| layers.iter().any(|l| l.id == *k));
+        self.redacted.retain(|k, _| layers.iter().any(|l| l.id == *k));
     }
 }
 
@@ -165,13 +196,21 @@ impl SnipiApp {
         ((p - self.canvas_rect.min - self.view.offset) / self.view.zoom).to_pos2()
     }
 
-    fn rect_to_screen(&self, r: Rect) -> Rect {
+    pub(crate) fn rect_to_screen(&self, r: Rect) -> Rect {
         Rect::from_min_max(self.to_screen(r.min), self.to_screen(r.max))
+    }
+
+    /// The part of the canvas that the floating bars leave free.
+    fn free_rect(&self) -> Rect {
+        let r = self.canvas_rect;
+        let right = if self.settings.show_layers { 110.0 } else { 40.0 };
+        let free = Rect::from_min_max(r.min + vec2(40.0, 70.0), r.max - vec2(right, 104.0));
+        if free.is_positive() { free } else { r }
     }
 
     pub(crate) fn view_center_canvas(&self) -> Pos2 {
         if self.canvas_rect.is_positive() {
-            self.to_canvas(self.canvas_rect.center())
+            self.to_canvas(self.free_rect().center())
         } else {
             Pos2::ZERO
         }
@@ -210,13 +249,12 @@ impl SnipiApp {
     }
 
     fn fit_rect(&mut self, b: Rect, max_zoom: f32) {
-        let r = self.canvas_rect;
+        let r = self.free_rect();
         if !r.is_positive() || b.width() <= 0.0 || b.height() <= 0.0 {
             return;
         }
-        let margin = 40.0;
-        let z = ((r.width() - 2.0 * margin) / b.width())
-            .min((r.height() - 2.0 * margin) / b.height())
+        let z = (r.width() / b.width())
+            .min(r.height() / b.height())
             .min(max_zoom)
             .clamp(MIN_ZOOM, MAX_ZOOM);
         self.view.zoom = z;
@@ -224,13 +262,14 @@ impl SnipiApp {
     }
 
     fn center_on(&mut self, c: Pos2) {
-        self.view.offset = self.canvas_rect.size() * 0.5 - c.to_vec2() * self.view.zoom;
+        self.view.offset = self.free_rect().center() - self.canvas_rect.min - c.to_vec2() * self.view.zoom;
     }
 
     /// Make sure `b` is on screen, preferring not to change the zoom.
     fn reveal(&mut self, ctx: &egui::Context, b: Rect) {
         let actual = 1.0 / ctx.pixels_per_point();
-        let visible = Rect::from_min_max(self.to_canvas(self.canvas_rect.min), self.to_canvas(self.canvas_rect.max));
+        let free = self.free_rect();
+        let visible = Rect::from_min_max(self.to_canvas(free.min), self.to_canvas(free.max));
         if self.doc.layers.len() <= 1 {
             self.fit_rect(b, actual);
             return;
@@ -238,8 +277,7 @@ impl SnipiApp {
         if visible.contains_rect(b) {
             return;
         }
-        let fits = b.width() * self.view.zoom <= self.canvas_rect.width() - 40.0
-            && b.height() * self.view.zoom <= self.canvas_rect.height() - 40.0;
+        let fits = b.width() * self.view.zoom <= free.width() && b.height() * self.view.zoom <= free.height();
         if fits {
             self.center_on(b.center());
         } else {
@@ -261,6 +299,23 @@ impl SnipiApp {
 
         self.handle_view_input(ui, &response);
         self.handle_tool_input(ui, &response);
+        if response.secondary_clicked() {
+            if let Some(p) = response.interact_pointer_pos() {
+                self.finish_text_edit();
+                match self.doc.hit_test(self.to_canvas(p), self.tolerance()) {
+                    Some(id) if self.selection.contains(&id) => {}
+                    Some(id) => self.selection = vec![id],
+                    None => self.selection.clear(),
+                }
+            }
+        }
+        let (before, revision) = (self.doc.clone(), self.history.revision());
+        egui::Popup::context_menu(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.selection_menu(ui));
+        if self.doc != before && self.history.revision() == revision {
+            self.pending_panel_snapshot.get_or_insert(before);
+        }
         self.textures.retain(&self.doc.layers);
 
         let painter = ui.painter_at(rect);
@@ -276,7 +331,6 @@ impl SnipiApp {
 
     fn handle_view_input(&mut self, ui: &Ui, resp: &Response) {
         let ctx = ui.ctx();
-        self.hover_canvas_pos = resp.hover_pos().map(|p| self.to_canvas(p));
         if resp.hovered() || resp.dragged() {
             let (zoom, scroll, hover) = ctx.input(|i| (i.zoom_delta(), i.smooth_scroll_delta, i.pointer.hover_pos()));
             if zoom != 1.0 {
@@ -378,9 +432,13 @@ impl SnipiApp {
                     None => None,
                 }
             }
-            Tool::Pen | Tool::Highlighter | Tool::Rectangle | Tool::Ellipse | Tool::Arrow => {
-                Some(CursorIcon::Crosshair)
-            }
+            Tool::Pen
+            | Tool::Highlighter
+            | Tool::Rectangle
+            | Tool::Ellipse
+            | Tool::Arrow
+            | Tool::Step
+            | Tool::Redact => Some(CursorIcon::Crosshair),
             Tool::Crop => {
                 if let Some(edges) = self.crop_handle_at(p) {
                     return Some(match edges {
@@ -410,7 +468,8 @@ impl SnipiApp {
             }
             LayerKind::Text(_) => vec![(Handle::TextSize, layer.bounds().right_bottom())],
             LayerKind::Shape(s) => vec![(Handle::ShapeA, s.a), (Handle::ShapeB, s.b)],
-            LayerKind::Stroke(_) => vec![],
+            LayerKind::Redact(r) => vec![(Handle::ShapeA, r.a), (Handle::ShapeB, r.b)],
+            LayerKind::Stroke(_) | LayerKind::Step(_) => vec![],
         }
     }
 
@@ -491,7 +550,8 @@ impl SnipiApp {
                 self.finish_text_edit();
                 self.interaction = Interaction::Drawing { points: vec![p] };
             }
-            Tool::Rectangle | Tool::Ellipse | Tool::Arrow => {
+            Tool::Step => self.click(p, mods),
+            Tool::Rectangle | Tool::Ellipse | Tool::Arrow | Tool::Redact => {
                 self.finish_text_edit();
                 self.interaction = Interaction::Shaping { a: p, b: p };
             }
@@ -584,18 +644,15 @@ impl SnipiApp {
             }
             Interaction::ShapeHandle { id, is_a, .. } => {
                 let (id, is_a) = (*id, *is_a);
-                if let Some(LayerKind::Shape(s)) = self.doc.get_mut(id).map(|l| &mut l.kind) {
-                    let tool = match s.kind {
-                        ShapeKind::Arrow => Tool::Arrow,
-                        ShapeKind::Ellipse => Tool::Ellipse,
-                        ShapeKind::Rectangle => Tool::Rectangle,
-                    };
-                    if is_a {
-                        s.a = if mods.shift { constrain(tool, s.b, p) } else { p };
-                    } else {
-                        s.b = if mods.shift { constrain(tool, s.a, p) } else { p };
+                let (tool, a, b) = match self.doc.get_mut(id).map(|l| &mut l.kind) {
+                    Some(LayerKind::Shape(s)) => {
+                        (if s.kind == ShapeKind::Arrow { Tool::Arrow } else { Tool::Rectangle }, &mut s.a, &mut s.b)
                     }
-                }
+                    Some(LayerKind::Redact(r)) => (Tool::Redact, &mut r.a, &mut r.b),
+                    _ => return,
+                };
+                let (moving, fixed) = if is_a { (a, *b) } else { (b, *a) };
+                *moving = if mods.shift { constrain(tool, fixed, p) } else { p };
             }
             Interaction::CropDrag { id, edges, .. } => {
                 let (id, edges) = (*id, *edges);
@@ -648,19 +705,10 @@ impl SnipiApp {
             Interaction::Drawing { points } => self.commit_stroke(points),
             Interaction::Shaping { a, b } => {
                 if a.distance(b) * self.view.zoom >= 3.0 {
-                    let kind = match self.tool {
-                        Tool::Ellipse => ShapeKind::Ellipse,
-                        Tool::Arrow => ShapeKind::Arrow,
-                        _ => ShapeKind::Rectangle,
-                    };
-                    self.history.checkpoint(&self.doc);
-                    self.doc.add(LayerKind::Shape(ShapeLayer {
-                        kind,
-                        a,
-                        b,
-                        color: self.settings.shape_color,
-                        width: self.settings.shape_width,
-                    }));
+                    if let Some(kind) = self.new_layer(self.tool, a, b) {
+                        self.history.checkpoint(&self.doc);
+                        self.doc.add(kind);
+                    }
                 }
             }
             Interaction::ResizeImage { id, before, .. }
@@ -679,14 +727,10 @@ impl SnipiApp {
         if points.is_empty() {
             return;
         }
-        let highlighter = self.tool == Tool::Highlighter;
-        let (color, width) = if highlighter {
-            (self.settings.highlighter_color, self.settings.highlighter_width)
-        } else {
-            (self.settings.pen_color, self.settings.pen_width)
-        };
-        self.history.checkpoint(&self.doc);
-        self.doc.add(LayerKind::Stroke(StrokeLayer { points, color, width, highlighter }));
+        if let Some(LayerKind::Stroke(s)) = self.new_layer(self.tool, points[0], points[0]) {
+            self.history.checkpoint(&self.doc);
+            self.doc.add(LayerKind::Stroke(StrokeLayer { points, ..s }));
+        }
     }
 
     fn click(&mut self, p: Pos2, mods: egui::Modifiers) {
@@ -698,13 +742,7 @@ impl SnipiApp {
                 }
                 self.finish_text_edit();
                 match hit {
-                    Some(id) if mods.command || mods.shift => {
-                        if let Some(i) = self.selection.iter().position(|s| *s == id) {
-                            self.selection.remove(i);
-                        } else {
-                            self.selection.push(id);
-                        }
-                    }
+                    Some(id) if mods.command || mods.shift => self.toggle_selected(id),
                     Some(id) => self.selection = vec![id],
                     None => self.selection.clear(),
                 }
@@ -740,7 +778,13 @@ impl SnipiApp {
                     }
                 }
             },
-            Tool::Rectangle | Tool::Ellipse | Tool::Arrow => {}
+            Tool::Step => {
+                if let Some(kind) = self.new_layer(Tool::Step, p, p) {
+                    self.history.checkpoint(&self.doc);
+                    self.doc.add(kind);
+                }
+            }
+            Tool::Rectangle | Tool::Ellipse | Tool::Arrow | Tool::Redact => {}
         }
     }
 
@@ -748,29 +792,21 @@ impl SnipiApp {
 
     fn paint(&mut self, ctx: &egui::Context, painter: &egui::Painter) {
         let rect = self.canvas_rect;
-        let dark = ctx.global_style().visuals.dark_mode;
-        painter.rect_filled(rect, CornerRadius::ZERO, if dark { Color32::from_gray(30) } else { Color32::from_gray(228) });
+        let palette = theme::current(ctx);
+        painter.rect_filled(rect, CornerRadius::ZERO, palette.ground);
+        let checker = self.settings.export_transparent.then(|| self.textures.checker(ctx));
 
         // The export area ("paper"): what Copy/Export will produce.
         if let Some(b) = self.doc.content_bounds() {
             // Inset slightly so the anti-aliased edge never peeks out from under a snip.
             let sb = self.rect_to_screen(b).shrink(0.75);
             painter.rect_filled(sb.translate(vec2(2.0, 3.0)).expand(1.0), CornerRadius::same(2), Color32::from_black_alpha(40));
-            match self.export_background {
-                ExportBackground::White => {
-                    painter.rect_filled(sb, CornerRadius::ZERO, Color32::WHITE);
-                }
-                ExportBackground::Transparent => {
-                    let tex = self.textures.checker(ctx);
-                    let uv = Rect::from_min_max(Pos2::ZERO, pos2(sb.width() / 16.0, sb.height() / 16.0));
-                    painter.image(tex, sb, uv, Color32::WHITE);
-                }
-            }
+            paint_paper(painter, sb, checker);
         }
 
         let editing_id = self.editing.as_ref().map(|e| e.id);
         let raster_scale = text_raster_scale(self.view.zoom * ctx.pixels_per_point());
-        for layer in &self.doc.layers {
+        for (i, layer) in self.doc.layers.iter().enumerate() {
             if !layer.visible {
                 continue;
             }
@@ -803,6 +839,26 @@ impl SnipiApp {
                 }
                 LayerKind::Stroke(s) => self.paint_stroke(painter, s),
                 LayerKind::Shape(s) => self.paint_shape(painter, s),
+                LayerKind::Redact(_) => {
+                    let sb = self.rect_to_screen(layer.bounds());
+                    match self.textures.redact(ctx, &self.doc.layers[..i], layer) {
+                        Some(tex) => {
+                            // See-through results must not reveal what is being hidden.
+                            paint_paper(painter, sb, checker);
+                            painter.image(tex, sb, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        None => {
+                            painter.rect_filled(sb, CornerRadius::ZERO, OUTLINE_DARK);
+                        }
+                    }
+                }
+                LayerKind::Step(s) => {
+                    painter.circle_filled(self.to_screen(s.center), s.size * 0.5 * self.view.zoom, s.color);
+                    let label = s.label();
+                    let tex = self.textures.text(ctx, layer.id, &label, raster_scale);
+                    let sb = self.rect_to_screen(label.bounds());
+                    painter.image(tex, sb, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+                }
             }
         }
 
@@ -810,14 +866,13 @@ impl SnipiApp {
 
         if self.doc.is_empty() {
             let c = rect.center();
-            let color = if dark { Color32::from_gray(160) } else { Color32::from_gray(90) };
-            painter.text(c - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Your canvas is empty", FontId::proportional(22.0), color);
+            painter.text(c - vec2(0.0, 20.0), egui::Align2::CENTER_CENTER, "Take your first snip", crate::chrome::bold(24.0), palette.ink);
             painter.text(
                 c + vec2(0.0, 14.0),
                 egui::Align2::CENTER_CENTER,
-                format!("Click \"New snip\" (Ctrl+N, or {} anywhere), paste with Ctrl+V, or drop images here.", crate::hotkey::HOTKEY_LABEL),
-                FontId::proportional(14.0),
-                color,
+                format!("Press {}, paste an image, or drop one here.", self.hotkey_label()),
+                FontId::proportional(15.0),
+                palette.muted,
             );
         }
     }
@@ -863,8 +918,6 @@ impl SnipiApp {
     }
 
     fn paint_overlays(&self, painter: &egui::Painter) {
-        let outline = Stroke::new(1.5, ACCENT);
-
         // Selection boxes and handles.
         for id in &self.selection {
             let Some(layer) = self.doc.get(*id) else { continue };
@@ -872,7 +925,7 @@ impl SnipiApp {
                 continue;
             }
             let sb = self.rect_to_screen(layer.bounds()).expand(1.0);
-            painter.rect_stroke(sb, CornerRadius::ZERO, outline, StrokeKind::Outside);
+            outline(painter, sb);
             if self.selection.len() == 1 {
                 for (_, hp) in self.handles(layer) {
                     draw_handle(painter, self.to_screen(hp));
@@ -883,8 +936,7 @@ impl SnipiApp {
         // Crop mode.
         if let Some(img) = self.crop_target.and_then(|id| self.doc.get(id)).and_then(|l| l.as_image()) {
             let sb = self.rect_to_screen(img.bounds());
-            painter.rect_stroke(sb, CornerRadius::ZERO, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
-            painter.rect_stroke(sb.expand(2.0), CornerRadius::ZERO, Stroke::new(1.0, ACCENT), StrokeKind::Outside);
+            outline(painter, sb);
             // Rule-of-thirds guides.
             let thin = Stroke::new(1.0, Color32::from_white_alpha(90));
             for i in 1..3 {
@@ -901,35 +953,33 @@ impl SnipiApp {
         match &self.interaction {
             Interaction::Marquee { start, current, .. } => {
                 let r = self.rect_to_screen(Rect::from_two_pos(*start, *current));
-                painter.rect_filled(r, CornerRadius::ZERO, ACCENT.gamma_multiply(0.15));
-                painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                painter.rect_filled(r, CornerRadius::ZERO, OUTLINE_DARK.gamma_multiply(0.15));
+                outline(painter, r);
             }
             Interaction::Drawing { points } => {
-                let highlighter = self.tool == Tool::Highlighter;
-                let s = StrokeLayer {
-                    points: points.clone(),
-                    color: if highlighter { self.settings.highlighter_color } else { self.settings.pen_color },
-                    width: if highlighter { self.settings.highlighter_width } else { self.settings.pen_width },
-                    highlighter,
-                };
-                self.paint_stroke(painter, &s);
+                if let Some(LayerKind::Stroke(s)) = self.new_layer(self.tool, points[0], points[0]) {
+                    self.paint_stroke(painter, &StrokeLayer { points: points.clone(), ..s });
+                }
             }
             Interaction::Shaping { a, b } => {
-                let kind = match self.tool {
-                    Tool::Ellipse => ShapeKind::Ellipse,
-                    Tool::Arrow => ShapeKind::Arrow,
-                    _ => ShapeKind::Rectangle,
-                };
-                let s = ShapeLayer { kind, a: *a, b: *b, color: self.settings.shape_color, width: self.settings.shape_width };
-                self.paint_shape(painter, &s);
+                match self.new_layer(self.tool, *a, *b) {
+                    Some(LayerKind::Shape(s)) => self.paint_shape(painter, &s),
+                    Some(LayerKind::Redact(r)) => {
+                        let sb = self.rect_to_screen(r.bounds());
+                        painter.rect_filled(sb, CornerRadius::ZERO, OUTLINE_DARK.gamma_multiply(0.45));
+                        outline(painter, sb);
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }
 
         // Snap guides.
-        let guide = Stroke::new(1.0, Color32::from_rgb(255, 0, 170));
         for [a, b] in &self.snap_guides {
-            painter.line_segment([self.to_screen(*a), self.to_screen(*b)], guide);
+            let line = [self.to_screen(*a), self.to_screen(*b)];
+            painter.line_segment(line, Stroke::new(3.5, OUTLINE_LIGHT));
+            painter.line_segment(line, Stroke::new(1.5, OUTLINE_DARK));
         }
     }
 
@@ -954,7 +1004,7 @@ impl SnipiApp {
         ui.painter().rect_stroke(
             screen_bounds.expand(2.0),
             CornerRadius::same(2),
-            Stroke::new(1.0, ACCENT),
+            Stroke::new(1.5, theme::current(ui.ctx()).ink),
             StrokeKind::Outside,
         );
 
@@ -980,16 +1030,43 @@ impl SnipiApp {
             if let Some(e) = self.editing.as_mut() {
                 e.request_focus = false;
             }
-        } else if response.lost_focus() || !response.has_focus() {
-            self.finish_text_edit();
+        } else if !response.has_focus() {
+            // Changing the font or colour half-way through typing is fine: come back after.
+            let ctx = ui.ctx();
+            let on_bar = ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| self.options_rect.contains(p));
+            let menu_open = egui::Popup::is_any_open(ctx);
+            if !(on_bar || menu_open) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.finish_text_edit();
+            } else if !menu_open && !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
+                response.request_focus();
+            }
         }
     }
 }
 
 fn draw_handle(painter: &egui::Painter, p: Pos2) {
     let r = Rect::from_center_size(p, Vec2::splat(HANDLE_SIZE));
-    painter.rect_filled(r, CornerRadius::same(2), Color32::WHITE);
-    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+    painter.rect_filled(r, CornerRadius::same(2), OUTLINE_LIGHT);
+    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, OUTLINE_DARK), StrokeKind::Inside);
+}
+
+/// A dark line with a light one around it, visible on any picture.
+fn outline(painter: &egui::Painter, r: Rect) {
+    painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.5, OUTLINE_DARK), StrokeKind::Outside);
+    painter.rect_stroke(r.expand(1.5), CornerRadius::ZERO, Stroke::new(1.0, OUTLINE_LIGHT), StrokeKind::Outside);
+}
+
+/// What shows through empty areas: white, or a checkerboard for transparent exports.
+fn paint_paper(painter: &egui::Painter, r: Rect, checker: Option<TextureId>) {
+    match checker {
+        None => {
+            painter.rect_filled(r, CornerRadius::ZERO, Color32::WHITE);
+        }
+        Some(tex) => {
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(r.width() / 16.0, r.height() / 16.0));
+            painter.image(tex, r, uv, Color32::WHITE);
+        }
+    }
 }
 
 /// Text is rasterised at roughly the on-screen pixel density, in quarter steps.

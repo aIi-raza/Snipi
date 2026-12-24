@@ -69,7 +69,7 @@ mod win {
         WM_COPYDATA, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
     };
 
-    const CLASS_NAME: &str = "SnipiTrayWindow";
+    const CLASS_NAME: &str = if cfg!(debug_assertions) { "SnipiDevTrayWindow" } else { "SnipiTrayWindow" };
     const WM_TRAY: u32 = WM_APP + 1;
     /// Sent by a second instance: "bring the window up".
     const WM_SHOW_MAIN: u32 = WM_APP + 2;
@@ -124,7 +124,7 @@ mod win {
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
         nid.hIcon = icon;
-        copy_wide(&mut nid.szTip, "Snipi - press PrtScn to snip");
+        copy_wide(&mut nid.szTip, crate::APP);
         Shell_NotifyIconW(NIM_ADD, &nid);
     }
 
@@ -179,7 +179,14 @@ mod win {
         let menu = CreatePopupMenu();
         let label = |s: &str| wide(s);
         let open = label("Open Snipi");
-        let snip = label("New snip\tPrtScn");
+        let keys = CONTEXT.with(|c| {
+            let c = c.borrow();
+            c.as_ref().map(|c| {
+                let s = crate::settings::lock(&c.launcher.settings);
+                if s.print_screen { "PrtScn".to_owned() } else { s.hotkey.label() }
+            })
+        });
+        let snip = label(&format!("New snip\t{}", keys.unwrap_or_default()));
         let auto = label("Start with Windows");
         let exit = label("Exit");
         AppendMenuW(menu, MF_STRING, CMD_OPEN, open.as_ptr());
@@ -368,7 +375,7 @@ mod win {
     /// yourself") to it and return true; the caller should then exit.
     pub fn forward_to_running_instance(files: &[PathBuf], show: bool) -> bool {
         unsafe {
-            let name = wide("Local\\Snipi.SingleInstance");
+            let name = wide(&format!("Local\\{}.SingleInstance", crate::APP));
             let mutex = CreateMutexW(null(), 0, name.as_ptr());
             if mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
                 // We are the first instance; keep the mutex for the process lifetime.

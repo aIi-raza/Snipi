@@ -9,7 +9,8 @@ use crate::model::Document;
 
 pub const EXTENSION: &str = "snipi";
 const FORMAT_TAG: &str = "snipi-project";
-const FORMAT_VERSION: u32 = 1;
+/// 2 added blur and step layers.
+const FORMAT_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct ProjectFile {
